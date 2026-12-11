@@ -1,0 +1,80 @@
+import { it, expect } from 'vitest';
+import { mkdtemp, writeFile, chmod, rm, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { askCodex, codexExecutable, codexLoginStatus } from './codex';
+
+async function fixture(body: string, test: (path: string) => Promise<void>) {
+    const dir = await mkdtemp(join(tmpdir(), 'paper-loom-cli-test-'));
+    const path = join(dir, 'CLI with spaces');
+    await writeFile(path, `#!${process.execPath}\nconst args=process.argv.slice(2);\n${body}`); await chmod(path, 0o700);
+    try { await test(path); } finally { await rm(dir, { recursive: true, force: true }); }
+}
+const login = `if(args[0]==='login'){console.error('Logged in using ChatGPT');process.exit(0);}`;
+it('uses a path containing spaces without a shell; completion requires a completed turn', async () => {
+    await fixture(login + `
+      const fs=require('fs');const f=args.find(x=>x.startsWith('model_instructions_file='));
+      if(!args.includes('--ignore-user-config')||!args.includes('--ephemeral')||!args.includes('read-only')||!args.includes('features.shell_tool=false')||!args.includes('web_search="disabled"')||!f)process.exit(8);
+      process.stdin.resume();process.stdin.on('end',()=>{
+      console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'분석 완료'}}));
+      console.log(JSON.stringify({type:'turn.completed'}));});`, async path => {
+        expect(await askCodex(path,'','Source-only instructions','Question',new AbortController().signal)).toBe('분석 완료');
+    });
+});
+it('does not treat API-key login as ChatGPT subscription login', async () => {
+    await fixture(`console.log('Logged in using an API key');`, async path => {
+        await expect(codexLoginStatus(path,new AbortController().signal)).rejects.toThrow('ChatGPT 로그인');
+    });
+});
+it('rejects unexpected tool events and unfinished answers', async () => {
+    for (const item of [{type:'command_execution',command:'blocked'}, {type:'agent_message',text:'unfinished'}])
+        await fixture(login + `console.log(${JSON.stringify(JSON.stringify({type:'item.completed',item}))});`, async path => {
+            await expect(askCodex(path,'','Instructions','Q',new AbortController().signal)).rejects.toThrow();
+        });
+});
+it('cancels an actual subprocess and removes its temporary figure and instructions', async () => {
+    const before = new Set(await readdir(tmpdir()));
+    await fixture(login + `setInterval(()=>{},1000);`, async path => {
+        const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),300);
+        try { await expect(askCodex(path,'','Instructions','Q',controller.signal,Buffer.from('image'))).rejects.toMatchObject({name:'AbortError'}); }
+        finally { clearTimeout(timer); }
+    });
+    const leaked=(await readdir(tmpdir())).filter(x=>x.startsWith('paper-loom-gpt-')&&!before.has(x));
+    expect(leaked).toEqual([]);
+});
+it('rejects relative paths and already cancelled work before launching a process', async () => {
+    await expect(codexExecutable('./codex')).rejects.toThrow('전체 경로');
+    const c=new AbortController();c.abort();
+    await fixture(login,async path=>{await expect(askCodex(path,'','I','Q',c.signal)).rejects.toMatchObject({name:'AbortError'});});
+});
+it('passes a private schema file to the provider and removes it after completion',async()=>{
+    const before=new Set(await readdir(tmpdir()));
+    await fixture(login+`
+      const fs=require('fs'),p=args[args.indexOf('--output-schema')+1];
+      if(!p||JSON.parse(fs.readFileSync(p,'utf8')).properties.kind.enum[0]!=='unknown'||(fs.statSync(p).mode&0o777)!==0o600)process.exit(7);
+      console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'{"kind":"unknown"}'}}));
+      console.log(JSON.stringify({type:'turn.completed'}));`,async path=>{
+        expect(await askCodex(path,'','I','Q',new AbortController().signal,undefined,{type:'object',properties:{kind:{type:'string',enum:['unknown']}}})).toBe('{"kind":"unknown"}');
+    });
+    expect((await readdir(tmpdir())).filter(x=>x.startsWith('paper-loom-gpt-')&&!before.has(x))).toEqual([]);
+});
+
+it('reports a signed-out connection with login steps and never starts inference',async()=>{
+ await fixture(`if(args[0]==='login'){console.error('Not logged in');process.exit(1);}console.log('unexpected inference');`,async path=>{
+  await expect(askCodex(path,'','I','Q',new AbortController().signal)).rejects.toThrow('codex login을 실행');
+ });
+});
+it('delivers the completed GPT turn usage alongside the answer',async()=>{
+ await fixture(login+`console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'answer'}}));console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:120,cached_input_tokens:80,output_tokens:30}}));`,async path=>{
+  let usage:unknown;expect(await askCodex(path,'','I','Q',new AbortController().signal,undefined,undefined,async u=>{usage=u;})).toBe('answer');expect(usage).toMatchObject({input:120,cached:80,output:30,total:150});
+ });
+});
+
+it('sends the selected model and its reasoning effort to Codex', async () => {
+    await fixture(login + `
+        if(args[args.indexOf('--model')+1]!=='chosen-model'||!args.includes('model_reasoning_effort="high"'))process.exit(1);
+        console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ok'}}));
+        console.log(JSON.stringify({type:'turn.completed'}));`, async path => {
+        expect(await askCodex(path,'chosen-model','I','Q',new AbortController().signal,undefined,undefined,undefined,'high')).toBe('ok');
+    });
+});

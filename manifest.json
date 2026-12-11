@@ -1,0 +1,9 @@
+{
+  "id": "paper-loom",
+  "name": "Paper Loom",
+  "version": "0.0.1",
+  "minAppVersion": "1.13.0",
+  "description": "키워드로 논문을 찾아 수집하고, 근거와 함께 연결하는 연구 작업공간",
+  "author": "Paper Loom contributors",
+  "isDesktopOnly": true
+}

@@ -1,0 +1,42 @@
+node_modules/
+main.js
+*.js.map
+data.json
+citation-graph.log
+s2-cache.json
+.env*
+__pycache__/
+
+# Per-machine Claude Code settings (paths, personal permission grants). Ignored
+# globally on the maintainer's machine, but not on anyone else's.
+.claude/settings.local.json
+
+# Working notes kept out of this repository. The rest of project-kb/ is tracked
+# on purpose, so contributors (and their Claude sessions) start with the same
+# context the maintainers have.
+project-kb/private/
+
+# Vaults, runtime data and machine-specific research or credential files
+.obsidian/
+.copilot/
+.opencode/
+.claude/
+.env*
+*.pem
+*.key
+*.p12
+*.log
+*.pdf
+*.zip
+*.sqlite*
+*.db
+.DS_Store
+sync-cache/
+recovery/
+test-vault/
+VERIFICATION.md
+project-kb/
+*receipt*.json
+
+# Build output is regenerated from the pinned dependencies
+/resources/

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="248" viewBox="0 0 1040 248" role="img" aria-labelledby="title">
+  <title id="title">Paper Loom의 논문 작업 순서</title>
+  <rect width="1040" height="248" rx="22" fill="#111728"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <text x="34" y="53" fill="#f4f6ff" font-size="29" font-weight="700">Paper Loom</text>
+    <text x="34" y="79" fill="#a6b4d4" font-size="15">Obsidian에서 논문을 읽고 정리하는 흐름</text>
+    <g fill="#1e2a43" stroke="#3d4d70"><rect x="34" y="108" width="300" height="105" rx="14"/><rect x="370" y="108" width="300" height="105" rx="14"/><rect x="706" y="108" width="300" height="105" rx="14"/></g>
+    <g fill="#b9cbff" font-size="14" font-weight="650"><text x="54" y="138">논문 목록</text><text x="390" y="138">논문 읽기</text><text x="726" y="138">내 보관함</text></g>
+    <g fill="#f4f6ff" font-size="21" font-weight="650"><text x="54" y="169">논문 찾기 · PDF 추가</text><text x="390" y="169">PDF 열기 · 질문 보내기</text><text x="726" y="169">태그 · 관련 논문 · 백업</text></g>
+    <g fill="#a6b4d4" font-size="14"><text x="54" y="193">검색으로 찾거나 내 파일 등록</text><text x="390" y="193">PDF와 대화를 한 화면에서 보기</text><text x="726" y="193">저장한 논문과 대화를 다시 찾기</text></g>
+    <path d="M342 160h18m-6-6 6 6-6 6m324-6h18m-6-6 6 6-6 6" fill="none" stroke="#a9bdf6" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+  </g>
+</svg>

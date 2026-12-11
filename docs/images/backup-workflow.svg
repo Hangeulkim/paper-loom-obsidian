@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="194" viewBox="0 0 1040 194" role="img" aria-labelledby="title">
+  <title id="title">자료 동기화 설정 순서</title>
+  <rect width="1040" height="194" rx="20" fill="#111728"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <text x="34" y="47" fill="#f4f6ff" font-size="25" font-weight="700">자료 동기화</text>
+    <g fill="#1e2a43" stroke="#3d4d70"><rect x="34" y="73" width="300" height="86" rx="14"/><rect x="370" y="73" width="300" height="86" rx="14"/><rect x="706" y="73" width="300" height="86" rx="14"/></g>
+    <g fill="#edf3ff" font-size="20" font-weight="650"><text x="54" y="109">저장소 선택</text><text x="390" y="109">접근 토큰 발급 · 등록</text><text x="726" y="109">지금 동기화</text></g>
+    <g fill="#a6b4d4" font-size="14"><text x="54" y="136">기존 저장소 · 새 저장소 · 폴더</text><text x="390" y="136">GitHub 또는 GitLab을 선택했을 때</text><text x="726" y="136">결과를 확인한 뒤 자동 저장 켜기</text></g>
+    <path d="M342 116h18m-6-6 6 6-6 6m324-6h18m-6-6 6 6-6 6" fill="none" stroke="#a9bdf6" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+  </g>
+</svg>

@@ -1,0 +1,103 @@
+import { researchMarkdown, repairImportedMarkdown } from './markdown';
+import { tokens, type ResearchPaper } from './domain';
+import {keywordGroups,keywordOccurs} from './research-keywords';
+import {withoutSentenceCountInstructions} from './answer-format';
+import {supplementaryPageLink,type SupplementaryPage} from './supplementary-evidence';
+export interface ChatSource { pdfPath:string; page:number; rects:{x:number;y:number;width:number;height:number}[]; imagePath:string; pdfHash:string; supplementaryLabel?:string }
+export function chatSourceMarkdown(source?:ChatSource):string {
+    if(!source)return '';
+    const link=(path:string)=>path.replace(/[\[\]<>\r\n]/g,'');
+    const location = source.supplementaryLabel
+        ? '보충 PDF 위치 · '+supplementaryPageLink({path:source.pdfPath,page:source.page,label:source.supplementaryLabel})
+        : `원문 위치: [[${link(source.pdfPath)}#page=${source.page}|PDF p.${source.page}]]`;
+    return `${location}\n\n선택 그림: ![[${link(source.imagePath)}]]`;
+}
+export interface ChatTurn { attachedImagePath?:string; usageId?:string; usagePartial?:boolean; continuation?:{prompt:string;offset:number;supplementaryPages?:SupplementaryPage[];supplementaryText?:string}; followUps?:string[]; source?:ChatSource; role: 'user' | 'assistant'; text: string; at: string; imported?:boolean }
+export interface PaperChat { id: string; paperId: string; title: string; turns: ChatTurn[]; path?: string; imported?:boolean; sourceUrl?:string; rawPath?:string; sourceKey?:string; derivedFrom?:{chatId:string;start:number;end:number;path?:string}[] }
+export function chatContext(chat: PaperChat, limit = 24000, question = ''): string {
+    if(!Number.isSafeInteger(limit)||limit<0)throw new Error('대화 문맥 길이는 0 이상의 정수입니다. 0은 전체입니다.');
+    const blocks: string[] = []; let size = 0;
+    for (let i = chat.turns.length - 1; i >= 0; i--) {
+        const t = chat.turns[i], block = `${t.role === 'user' ? '사용자' : 'AI'}: ${t.text}`;
+        if (limit>0 && size + block.length + (blocks.length?2:0) > limit) break;
+        size += block.length + (blocks.length?2:0); blocks.unshift(block);
+    }
+    const older=chat.turns.slice(0,chat.turns.length-blocks.length);
+    if(limit>0 && older.length && question.trim()){
+        const terms=new Set(tokens(question));
+        const budget=blocks.length ? Math.floor(limit/3) : limit;
+        const excerpts=older.flatMap((turn,i)=>turn.text.split(/(?<=[.!?。])\s+|\n+/).filter(Boolean).map((text,j)=>({
+            i,j,text:(turn.role==='user'?'사용자: ':'AI: ')+text,
+            score:tokens(text).filter(t=>terms.has(t)).length
+        }))).sort((a,b)=>b.score-a.score||b.i-a.i||a.j-b.j);
+        const picked:typeof excerpts=[];
+        let left=budget-24;
+        for(const part of excerpts){if(left<20)break;const text=part.text.length>left?part.text.slice(0,left-1)+'…':part.text;picked.push({...part,text});left-=text.length+1;}
+        if(picked.length){
+            const summary='이전 대화 발췌(일부 생략)\n'+picked.sort((a,b)=>a.i-b.i||a.j-b.j).map(p=>p.text).join('\n');
+            const recent=blocks.join('\n\n');
+            const room=limit-summary.length-2;
+            return [summary,room>0?recent.slice(-room):''].filter(Boolean).join('\n\n');
+        }
+    }
+    return blocks.join('\n\n');
+}
+// Output formatting and generic task instructions are not research topics.
+const referenceInstructionWords=new Set([
+    'pdf','html','details','summary','summaries','page','pages','fig','figure','figures','panel','panels','table','tables',
+    'question','questions','answer','answers','quiz','quizzes','choice','choices','korean',
+    'study','research','method','methods','result','results','conclusion','conclusions',
+    '논문','논문의','이','이것','이렇게','연구','질문','질문과','방법','방법을','방법과','결과','한계',
+    '한국어','객관식','퀴즈','문항','문항은','선택지','정답','정답과','근거','페이지','원문','원문에서',
+    '그대로','복사한','문장을','확인하는','만들어줘','만들어','설명해줘','설명','요약','요약해줘',
+    '각','및','안에','넣어','처음에는','접어서','보여줘',
+    '이해도','실험','해석','본문','현재','다른','짧은','정확히','문장','문항',
+    '만드세요','쓰고','쓰세요','접으세요','복사하고','명시하세요','만들지','마세요',
+    '앞서','설명한','이어서','설명해','주세요','통계값','추가하지','무엇','뜻하는지','증가했다는','감소했다는'
+]);
+const instructionParticles=/^(.*?)(?:에서|으로|에는|마다|까지|부터|을|를|의|에|은|는|과|와|로|만|도|이|가)$/;
+function instructionToken(word:string):boolean {
+    if(referenceInstructionWords.has(word)||/^\d+(?:개|문항|번째)?(?:을|를|은|는|에|씩)?$/.test(word))return true;
+    const base=word.match(instructionParticles)?.[1];
+    return !!base&&referenceInstructionWords.has(base);
+}
+export function referenceQueryTokens(question:string):string[] {
+    const text=withoutSentenceCountInstructions(question.normalize('NFKC').replace(/<\/?[a-z][^>]*>/gi,''))
+        .replace(/^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:explain|summari[sz]e|describe)\b\s*/i,'')
+        .replace(/\b(?:this|the current)\s+(?:paper|article|study)\b/gi,'');
+    // Reading a numbered figure's measurements is a request about this paper,
+    // not a search topic shared by every experiment counting trials or errors.
+    const figureReading=/(?:\bfig(?:ure)?\.?\s*|그림\s*)S?\d+/i.test(text);
+    const measurements=new Set(['시행','수가','패널','trials','errors','accuracy','increase','decrease']);
+    return tokens(text.replace(/(?:\bfig(?:ure)?\.?\s*|그림\s*)S?\d+[a-z]?(?:의)?/gi,''))
+        .filter(word=>!instructionToken(word)&&!(figureReading&&measurements.has(word)));
+}
+export function relevantPapers(papers: ResearchPaper[], current: ResearchPaper, question: string, cap = 3): ResearchPaper[] {
+    if(!Number.isSafeInteger(cap)||cap<0)throw new Error('관련 논문 수는 0 이상의 정수입니다. 0은 관련 후보 전체입니다.');
+    const query = new Set(referenceQueryTokens(question)),requested=new Set(query);
+    // Keep known multiword concepts intact: "perirhinal cortex" must not
+    // retrieve every paper mentioning only "cortex".
+    const phrases=[...new Set(papers.flatMap(p=>keywordGroups(p).flat()).filter(name=>{
+        const words=tokens(name);return words.length>1&&words.every(word=>requested.has(word))&&keywordOccurs(question,name);
+    }))];
+    const phraseWords=new Set(phrases.flatMap(name=>tokens(name)));
+    const shortDefinitions=new Map<string,Set<string>>();
+    // Expand only explicitly stored names/aliases, never infer a conceptual synonym.
+    for(const paper of papers)for(const term of paper.terms||[]){
+        const names=[term.term,...term.aliases];
+        if(names.some(name=>{const parts=tokens(name.normalize('NFKC'));return parts.length>0&&parts.every(word=>requested.has(word));}))
+            for(const name of names)for(const word of tokens(name.normalize('NFKC'))){query.add(word);if(/^[A-Z]{2,3}$/.test(name.trim())){const definitions=shortDefinitions.get(word)||new Set<string>();definitions.add(term.term.normalize('NFKC').toLowerCase());shortDefinitions.set(word,definitions);}}
+    }
+    const ranked = papers.filter(p => p.id !== current.id).map(p => {
+        const fields=[{text:p.title,weight:4},{text:p.abstract||'',weight:2},{text:[p.keywords||'',...(p.researchKeywords||[]),...(p.topics||[])].join(' '),weight:2},
+            {text:(p.terms||[]).map(t=>[t.term,...t.aliases,t.meaning,t.evidence].join(' ')).join(' '),weight:3},
+            {text:p.pdfIndex?.pages.map(page=>page.text).join(' ')||'',weight:1}];
+        const localQuery=[...query].filter(word=>!shortDefinitions.has(word)||(p.terms||[]).some(term=>[term.term,...term.aliases].some(name=>shortDefinitions.get(word)!.has(name.normalize('NFKC').toLowerCase()))));
+        const score=fields.reduce((score,field)=>{const words=new Set(tokens(field.text.normalize('NFKC')));return score+(localQuery.filter(t=>!phraseWords.has(t)&&words.has(t)).length+phrases.filter(name=>keywordOccurs(field.text,name)).reduce((n,name)=>n+tokens(name).length,0))*field.weight;},0);
+        return { p, score };
+    }).filter(x => x.score > 0).sort((a,b) => b.score - a.score||a.p.title.localeCompare(b.p.title)).map(x => x.p);
+    return cap===0?ranked:ranked.slice(0,cap);
+}
+export function chatMarkdown(chat: PaperChat, paper: ResearchPaper,disclosures:'callout'|'html'|'plain'='callout',normalizeMath=true): string {
+    return `# ${chat.title}\n\n논문: [[${paper.notePath}]]\n\n${chat.imported?'문라이트에서 가져온 대화 · 원본 메시지 순서 유지':'AI 대화 기록'} · 주장과 인용은 원문 확인이 필요합니다.\n\n` + (chat.rawPath?`원본: [[${chat.rawPath}]]\n\n`:'') + (chat.sourceUrl?`출처: ${chat.sourceUrl}\n\n`:'') + (chat.derivedFrom?.length ? '원본 대화: '+[...new Set(chat.derivedFrom.map(s=>s.path?`[[${s.path}]]`:s.chatId))].join(', ')+'\n\n' : '') + chat.turns.map(t => `## ${t.role === 'user' ? '사용자' : 'AI'} · ${t.imported?'가져온 메시지':t.at}\n\n${researchMarkdown(t.imported?repairImportedMarkdown(t.text):t.text,disclosures,normalizeMath)}${t.continuation?'\n\n_출력 한도에서 중단 · 논문 대화에서 이어받을 수 있습니다._':''}${t.source?'\n\n'+chatSourceMarkdown(t.source):''}`).join('\n\n---\n\n');
+}
