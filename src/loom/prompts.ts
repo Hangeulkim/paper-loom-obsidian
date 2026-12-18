@@ -16,8 +16,22 @@ const authorContextByPrompt:Record<string,string>={
  figures:'캡션 외에도 각 Figure를 인용하는 Results와 관련 Discussion을 읽어, 관찰된 결과, 저자의 해석과 근거, 저자가 밝힌 한계를 페이지와 함께 설명해 주세요.',
  methods:'왜 이 방법이나 대조 조건을 택했는지 Introduction·Methods·Results의 근거를 찾고, Discussion에서 저자가 결과를 어떻게 해석했고 방법의 어떤 한계를 인정했는지 페이지와 함께 설명해 주세요.',
 };
-export const DEFAULT_PROMPTS:QuickPrompt[]=PRIOR_QUICK_PROMPTS.map(prompt=>authorContextByPrompt[prompt.id]
+const AUTHOR_CONTEXT_DEFAULT_PROMPTS:QuickPrompt[]=PRIOR_QUICK_PROMPTS.map(prompt=>authorContextByPrompt[prompt.id]
  ? {...prompt,text:prompt.text+'\n'+authorContextByPrompt[prompt.id]} : prompt);
+const procedureByPrompt:Record<string,string>={
+ detail:'과제의 사전 훈련이 실험 해석에 중요하면 본 실험까지의 훈련 단계, 각 단계에서 수행한 행동과 통과 기준을 설명하고 실제 수행 수치와 구분해 주세요.',
+ figures:'Figure가 과제나 훈련을 도식화한다면 Methods에서 해당 단계의 실제 절차, 과제·단서 변화, 통과 기준과 관측된 성적을 찾아 설명해 주세요.',
+ methods:'사전 훈련이 있었다면 단계별 과제와 행동·단서·보상, 세션과 시행 수, 다음 단계로 넘어가는 기준을 시간 순서로 보여 주세요. 기준과 실제 성적에는 각각 근거를 붙여 주세요.',
+};
+const PROCEDURE_DEFAULT_PROMPTS:QuickPrompt[]=AUTHOR_CONTEXT_DEFAULT_PROMPTS.map(prompt=>procedureByPrompt[prompt.id]
+ ? {...prompt,text:prompt.text+'\n'+procedureByPrompt[prompt.id]} : prompt);
+const termsByPrompt:Record<string,string>={
+ detail:'이 논문이 정한 과제·조건·집단명과 주요 지표는 처음 나올 때 뜻을 풀어 주세요. 같은 시행을 예로 들어 조건마다 무엇이 달라지는지 보여 주세요.',
+ figures:'축, 색, 기호, 조건명이 실제로 무엇을 가리키는지 처음 나올 때 설명해 주세요. 범례에 뜻만 있고 계산이나 배정 기준이 Methods에 있으면 두 근거를 연결해 주세요.',
+ methods:'저자가 붙인 조건·집단·단계 이름과 약어는 실제 배정이나 절차를 설명할 때 함께 정의해 주세요.',
+};
+export const DEFAULT_PROMPTS:QuickPrompt[]=PROCEDURE_DEFAULT_PROMPTS.map(prompt=>termsByPrompt[prompt.id]
+ ? {...prompt,text:prompt.text+'\n'+termsByPrompt[prompt.id]} : prompt);
 export function validPrompt(title:string,text:string):{title:string;text:string}{
  title=title.trim();text=text.trim();if(!title||!text)throw new Error('질문 이름과 내용을 입력하세요.');return {title,text};
 }
@@ -39,4 +53,4 @@ export function termMap(papers:{id:string;terms?:PaperTerm[]}[]):{term:string;pa
 }
 
 const LEGACY_DEFAULT_PROMPTS:QuickPrompt[]=[{"id": "detail", "title": "논문 자세히 설명", "text": "이 논문을 최대한 자세히 설명해주세요. 연구 배경과 질문, 가설, 실험 설계, 결과, 해석, 한계를 차례로 다루고 원문 페이지를 근거로 제시하세요. 확인하지 못한 내용은 추정하지 마세요."}, {"id": "figures", "title": "Figure별 설명", "text": "이 논문의 Figure를 순서대로 설명해주세요. 각 패널의 실험 조건, 축, 범례, 대조군, 결과와 저자의 해석을 구분하고 원문 근거를 제시하세요. 그림을 직접 확인하지 못한 경우 그 한계를 밝히세요."}, {"id": "methods", "title": "Method 자세히 설명", "text": "이 논문의 Method를 최대한 자세히 설명해주세요. 대상, 표본 수, 실험군과 대조군, 절차, 측정, 분석 방법, 통제 조건과 재현에 필요한 정보를 원문 근거와 함께 정리하세요."}, {"id": "limits", "title": "한계와 후속 질문", "text": "이 논문의 결론을 뒷받침하는 근거와 한계를 구분하고, 대안 설명과 후속 실험으로 확인할 질문을 정리해주세요."}];
-export function upgradeDefaultPrompts(items:QuickPrompt[]):QuickPrompt[]{return items.map(item=>{const old=[...LEGACY_DEFAULT_PROMPTS,...PREVIOUS_DEFAULT_PROMPTS,...PRIOR_QUICK_PROMPTS].find(x=>x.id===item.id&&x.title===item.title&&x.text===item.text);return old?{...DEFAULT_PROMPTS.find(x=>x.id===item.id)!}:item;});}
+export function upgradeDefaultPrompts(items:QuickPrompt[]):QuickPrompt[]{return items.map(item=>{const old=[...LEGACY_DEFAULT_PROMPTS,...PREVIOUS_DEFAULT_PROMPTS,...PRIOR_QUICK_PROMPTS,...AUTHOR_CONTEXT_DEFAULT_PROMPTS,...PROCEDURE_DEFAULT_PROMPTS].find(x=>x.id===item.id&&x.title===item.title&&x.text===item.text);return old?{...DEFAULT_PROMPTS.find(x=>x.id===item.id)!}:item;});}

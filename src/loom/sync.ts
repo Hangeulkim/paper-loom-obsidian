@@ -17,8 +17,25 @@ function apiRequest(url:string,signal:AbortSignal,options:{headers:Record<string
  });
 }
 
-export interface SyncOptions {mode:'github'|'gitlab'|'folder'; target:string; host:string; seconds:number; enabled:boolean; createIfMissing:boolean; visibility:'private'|'public'}
+export interface SyncOptions {mode:'github'|'gitlab'|'folder'; target:string; host:string; seconds:number; enabled:boolean; createIfMissing:boolean; visibility:'private'|'public';includeSettings?:boolean}
 export const syncDefaults:SyncOptions={mode:'folder',target:'',host:'https://gitlab.com',seconds:5,enabled:false,createIfMissing:false,visibility:'private'};
+export const obsidianPreferenceFiles=new Set([
+ 'app.json','appearance.json','hotkeys.json','core-plugins.json','community-plugins.json','graph.json','types.json',
+]);
+
+export async function readObsidianPreferences(configDir:string,signal:AbortSignal) {
+ const settings:Record<string,unknown>={};
+ for(const name of obsidianPreferenceFiles){
+  signal.throwIfAborted();
+  const path=join(configDir,name);
+  const stat=await fs.lstat(path).catch(error=>{
+   if(error.code==='ENOENT')return undefined;
+   throw error;
+  });
+  if(stat?.isFile())settings[name]=JSON.parse(await fs.readFile(path,{encoding:'utf8',signal}));
+ }
+ return settings;
+}
 const exec=promisify(execFile);
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
 const inside=(base:string,path:string)=>{const r=relative(base,path);return !r||(!r.startsWith('..')&&!isAbsolute(r));};
@@ -91,11 +108,12 @@ export async function syncSnapshot(source:string,dest:string,library:string,stat
  }
  async function jsonFile(key:string,value:unknown){const text=JSON.stringify(value);await put(key,digest(text),tmp=>fs.writeFile(tmp,text));}
  await walk(src);
- const {papers,chats,...metadata}=state;
+ const {papers,chats,settings,...metadata}=state;
  for(const [name,items] of [['papers',papers],['chats',chats]] as const){
   if(Array.isArray(items))for(const item of items)await jsonFile('index/'+name+'/'+digest(item.id)+'.json',item);
  }
  await jsonFile('index/library.json',metadata);
+ if(settings)await jsonFile('index/settings.json',settings);
  for(const key of Object.keys(previous))if(!next[key]){
   signal.throwIfAborted();const path=resolve(dest,key);
   if(!inside(dest,path)||!(/^(files|index)\//.test(key)))throw new Error(message);
@@ -104,12 +122,22 @@ export async function syncSnapshot(source:string,dest:string,library:string,stat
  if(changed||!(await exists(marker)))await atomic(marker,tmp=>fs.writeFile(tmp,JSON.stringify({version:1,library,files:next})));
  return changed;
 }
-export async function pushSnapshot(dir:string,url:string,login:string,token:string,signal:AbortSignal){
+function snapshotGit(dir:string,url:string,login:string,token:string,signal:AbortSignal,timeout=180000){
  const auth='Basic '+Buffer.from(login+':'+token).toString('base64');
  const env={...process.env,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'2',GIT_CONFIG_KEY_0:'http.'+url+'.extraHeader',GIT_CONFIG_VALUE_0:'Authorization: '+auth,GIT_CONFIG_KEY_1:'http.followRedirects',GIT_CONFIG_VALUE_1:'false'};
- const git=(...args:string[])=>exec('git',['-C',dir,...args],{env,signal,timeout:180000});
+ return (...args:string[])=>exec('git',['-C',dir,...args],{env,signal,timeout});
+}
+export async function pushSnapshot(dir:string,url:string,login:string,token:string,signal:AbortSignal){
+ const git=snapshotGit(dir,url,login,token,signal);
  await git('init','-q');await git('add','-A','--','index','.paper-loom-sync.json');
  if(await exists(join(dir,'files')))await git('add','-A','--','files');
  if((await git('diff','--cached','--name-only')).stdout.trim())await git('-c','user.name=Paper Loom','-c','user.email=paper-loom@localhost','commit','-qm','Sync Paper Loom changes');
  await git('push',url,'HEAD:refs/heads/paper-loom');
+}
+export async function fetchSnapshot(dir:string,url:string,login:string,token:string,signal:AbortSignal){
+ const git=snapshotGit(dir,url,login,token,signal,900000);
+ await git('init','-q','--template=');
+ await git('fetch','--depth=1','--no-tags','--',url,'refs/heads/paper-loom');
+ await git('-c','core.autocrlf=false','-c','core.hooksPath='+join(dir,'.git','disabled-hooks'),
+  'checkout','--quiet','--detach','FETCH_HEAD');
 }

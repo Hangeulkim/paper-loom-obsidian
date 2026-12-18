@@ -5,7 +5,7 @@ export function publicAddress(address:string):boolean {
     if(isIP(address)===4){const [a,b]=address.split('.').map(Number);return !(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||a===192&&b===168||a===100&&b>=64&&b<=127||a===198&&(b===18||b===19));}
     return isIP(address)===6&&/^[23]/i.test(address)&&!/^2001:db8:/i.test(address)&&!/^2002:/i.test(address);
 }
-export class HttpError extends Error { constructor(public status:number) { super(`서버 응답 ${status}${status === 429 ? ' · 요청 제한입니다. 잠시 후 다시 시도하세요.' : ''}`); this.name='HttpError'; } }
+export class HttpError extends Error { constructor(public status:number,readonly retryAfter?:string) { super(`서버 응답 ${status}${status === 429 ? ' · 요청 제한입니다. 잠시 후 다시 시도하세요.' : ''}`); this.name='HttpError'; } }
 export class HttpTimeoutError extends Error { constructor(){super('요청 시간이 초과되었습니다. 다시 시도하세요.');this.name='HttpTimeoutError';} }
 export function providerUnavailable(error:unknown):boolean {return error instanceof HttpError&&[401,402,403,429].includes(error.status);}
 export interface HttpResult {
@@ -60,7 +60,13 @@ export async function http(url: string, signal: AbortSignal, options: {
         req.end();
     });
 }
-export async function json(url: string, signal: AbortSignal, opts: Parameters<typeof http>[2] = {}): Promise<any> { const r = await http(url, signal, opts); if (r.status !== 200)
-    throw new HttpError(r.status); return JSON.parse(r.bytes.toString('utf8')); }
+export async function json(url: string, signal: AbortSignal, opts: Parameters<typeof http>[2] = {}): Promise<any> {
+    const r=await http(url,signal,opts);
+    if(r.status!==200){
+        const retryAfter=r.headers['retry-after'];
+        throw new HttpError(r.status,typeof retryAfter==='string'?retryAfter:undefined);
+    }
+    return JSON.parse(r.bytes.toString('utf8'));
+}
 export function checkPdf(bytes: Buffer): void { if (bytes.length < 10 || !bytes.subarray(0, 1024).includes(Buffer.from('%PDF-')))
     throw new Error('PDF 대신 웹페이지가 반환되었습니다. 원문 링크에서 확인하세요.'); }

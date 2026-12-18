@@ -36,3 +36,34 @@ it('keeps directly related results, rationale, interpretation and limitations un
     expect(evidence.text.length).toBeLessThanOrEqual(900);
     expect(evidence.pages).toContainEqual({tag:'PDF p.8',page:8,path:'study.pdf',label:'원문 PDF'});
 });
+
+it('finds the shaping protocol and its continuation for a training question in Korean',()=>{
+    const pages=[
+        {page:1,text:'Results  Animals were pretrained before neural recordings.'},
+        {page:7,text:'Methods  '+ 'We recorded signals during the experimental sessions. '.repeat(30)},
+        {page:21,text:'Behavioral shaping. During the first stage subjects received rewards for selecting the visible cue.'},
+        {page:22,text:'In the training session they advanced to the next stage at 80% correct over 40 trials.'},
+        {page:23,text:'In the final training stage there was no visual aid. Accuracy was measured across sessions.'},
+    ];
+    const paper={pdfPath:'study.pdf',pdfIndex:{pages,totalPages:23}} as ResearchPaper;
+    const evidence=articleEvidence(paper,{question:'사전 훈련을 어떻게 했나요? 정답률 기준은?',limit:1500});
+    expect(evidence.text).toContain('Behavioral shaping');
+    expect(evidence.text).toContain('80% correct over 40 trials');
+    expect(evidence.text).toContain('there was no visual aid');
+    expect(evidence.text.length).toBeLessThanOrEqual(1500);
+});
+
+it('retrieves the paper-specific meanings of condition labels outside the figure page',()=>{
+    const pages=[
+        {page:2,text:'Results  Repeat and Switch trials yielded different completion rates.'},
+        {page:8,text:'Figure 3. Results for the two rules.'},
+        {page:20,text:'Methods  In the Repeat condition, the rule was to select the prior target. In the Switch condition, the rule was to select the alternate target.'},
+    ];
+    const paper={pdfPath:'study.pdf',pdfIndex:{pages,totalPages:20}} as ResearchPaper;
+    const evidence=articleEvidence(paper,{question:'Figure 3 자세히 설명',focus:'Repeat and Switch',skipPage:8,limit:900});
+    expect(evidence.text).toContain('rule was to select the prior target');
+    expect(evidence.text).toContain('rule was to select the alternate target');
+    expect(evidence.pages.some(page=>page.page===20)).toBe(true);
+    const linked=articleEvidence(paper,{question:'Repeat와 Switch가 무슨 뜻이야?',limit:900});
+    expect(linked.pages.some(page=>page.page===20)).toBe(true);
+});

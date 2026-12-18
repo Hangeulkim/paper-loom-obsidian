@@ -2,27 +2,94 @@ import { researchMarkdown, repairImportedMarkdown } from './markdown';
 import { tokens, type ResearchPaper } from './domain';
 import {keywordGroups,keywordOccurs} from './research-keywords';
 import {withoutSentenceCountInstructions} from './answer-format';
-import {supplementaryPageLink,type SupplementaryPage} from './supplementary-evidence';
-export interface ChatSource { pdfPath:string; page:number; rects:{x:number;y:number;width:number;height:number}[]; imagePath:string; pdfHash:string; supplementaryLabel?:string }
-export function chatSourceMarkdown(source?:ChatSource):string {
+import {linkSupplementaryCitations,originalPdfPages,supplementaryPageLink,type SupplementaryPage} from './supplementary-evidence';
+import {figureRequests,figuresInQuestion} from './figure-question';
+export interface ChatSource { pdfPath:string; page:number; rects:{x:number;y:number;width:number;height:number}[]; imagePath:string; pdfHash:string; supplementaryLabel?:string; figureLabel?:string; automaticFigure?:boolean; panel?:{label:string;imagePath:string} }
+export type AnswerFigure = Pick<ChatSource,'pdfPath'|'page'|'imagePath'|'supplementaryLabel'> & {label:string; fullPage:boolean};
+export function chatSourceMarkdown(source?:ChatSource,question=''):string {
     if(!source)return '';
     const link=(path:string)=>path.replace(/[\[\]<>\r\n]/g,'');
     const location = source.supplementaryLabel
         ? '보충 PDF 위치 · '+supplementaryPageLink({path:source.pdfPath,page:source.page,label:source.supplementaryLabel})
         : `원문 위치: [[${link(source.pdfPath)}#page=${source.page}|PDF p.${source.page}]]`;
-    return `${location}\n\n선택 그림: ![[${link(source.imagePath)}]]`;
+    const requested=figureRequests(question);
+    const target=requested.length===1?requested[0]:undefined;
+    if(target?.panel&&source.panel?.label!==target.label+target.panel)return location;
+    const imagePath=source.panel?.imagePath||source.imagePath;
+    return imagePath?`${location}\n\n${source.panel?.label||'선택 그림'}: ![[${link(imagePath)}]]`:location;
 }
-export interface ChatTurn { attachedImagePath?:string; usageId?:string; usagePartial?:boolean; continuation?:{prompt:string;offset:number;supplementaryPages?:SupplementaryPage[];supplementaryText?:string}; followUps?:string[]; source?:ChatSource; role: 'user' | 'assistant'; text: string; at: string; imported?:boolean }
-export interface PaperChat { id: string; paperId: string; title: string; turns: ChatTurn[]; path?: string; imported?:boolean; sourceUrl?:string; rawPath?:string; sourceKey?:string; derivedFrom?:{chatId:string;start:number;end:number;path?:string}[] }
+export interface ChatTurn { attachedImagePath?:string; attachedPdfNames?:string[]; usageId?:string; usagePartial?:boolean; continuation?:{prompt:string;offset:number;supplementaryPages?:SupplementaryPage[];supplementaryText?:string}; followUps?:string[]; source?:ChatSource; figures?:AnswerFigure[]; role: 'user' | 'assistant'; text: string; at: string; imported?:boolean }
+
+export function answerFigurePreviews(question:ChatTurn|undefined,answer:ChatTurn,panelExists:(path:string)=>boolean):AnswerFigure[] {
+    const requested=figuresInQuestion(question?.text||'');
+    const listed=answer.figures||[];
+    const source=question?.role==='user'?question.source:undefined;
+    const sourceFigure=source?.figureLabel?figureRequests(source.figureLabel)[0]:undefined;
+    const target=sourceFigure?requested.get(sourceFigure.number):requested.size===1?[...requested.values()][0]:undefined;
+    const panel=source?.panel&&(!target?.panel||source.panel.label===target.label+target.panel)
+        &&panelExists(source.panel.imagePath)?source.panel:undefined;
+    const original=source&&(!requested.size||target)?[{
+        pdfPath:source.pdfPath,page:source.page,supplementaryLabel:source.supplementaryLabel,
+        label:target?.panel?target.label+target.panel:panel?.label||source.figureLabel||target?.label||'선택 그림',
+        imagePath:panel?.imagePath||(target?.panel?'':source.imagePath),
+        fullPage:!target?.panel&&!panel&&source.rects.length===1&&source.rects[0].x===0&&source.rects[0].y===0
+            &&source.rects[0].width===1&&source.rects[0].height===1,
+    }]:[];
+    return [...original,...listed.filter(figure=>{
+        if(!requested.size)return true;
+        const entry=figureRequests(figure.label)[0];
+        const exact=entry&&requested.get(entry.number);
+        return exact&&(!exact.panel||entry.panel===exact.panel)&&(!original.length||target?.number!==entry.number);
+    })];
+}
+interface RemovedExchange { start:number; turns:ChatTurn[]; replacementUsageId?:string }
+export interface PaperChat { id: string; paperId: string; title: string; turns: ChatTurn[]; removedExchanges?:RemovedExchange[]; path?: string; imported?:boolean; sourceUrl?:string; rawPath?:string; sourceKey?:string; derivedFrom?:{chatId:string;start:number;end:number;path?:string}[] }
+
+export function exchangeBounds(chat:PaperChat,question:ChatTurn){
+    const start=chat.turns.indexOf(question);
+    if(start<0||question.role!=='user')throw new Error('질문을 다시 선택하세요. 대화가 변경됐습니다.');
+    const next=chat.turns.findIndex((turn,index)=>index>start&&turn.role==='user');
+    return {start,end:next<0?chat.turns.length:next};
+}
+
+export function editExchange(chat:PaperChat,question:ChatTurn,replacement:ChatTurn[]=[]):PaperChat {
+    const {start,end}=exchangeBounds(chat,question);
+    const removed={start,turns:chat.turns.slice(start,end),replacementUsageId:replacement[1]?.usageId};
+    return {...chat,turns:[...chat.turns.slice(0,start),...replacement,...chat.turns.slice(end)],
+        removedExchanges:[...(chat.removedExchanges||[]),removed]};
+}
+
+export function restoreExchange(chat:PaperChat):PaperChat {
+    const record=chat.removedExchanges?.at(-1);
+    if(!record)throw new Error('복원할 질문이 없습니다.');
+    let start=Math.min(record.start,chat.turns.length),end=start;
+    if(record.replacementUsageId){
+        const answer=chat.turns.findIndex(turn=>turn.usageId===record.replacementUsageId);
+        if(answer<1)throw new Error('새 답변의 위치가 바뀌었습니다. 먼저 최근 변경을 복원하세요.');
+        ({start,end}=exchangeBounds(chat,chat.turns[answer-1]));
+    }
+    const remaining=chat.removedExchanges!.slice(0,-1);
+    return {...chat,turns:[...chat.turns.slice(0,start),...record.turns,...chat.turns.slice(end)],
+        removedExchanges:remaining.length?remaining:undefined};
+}
+const answerAppendices=/^### (?:자동으로 함께 참고한 논문|추가 확보 추천|외부 자료 검색|확인한 보충 PDF 범위|질문에 첨부한 자료|AI가 표시한 위치)(?=[ \t]*(?:·|$))/m;
+
+export function answerContext(text:string):string {
+    return text.split(answerAppendices,1)[0].replace(/^분석 입력:[^\r\n]*(?:\r?\n)+/,'').trim();
+}
+
 export function chatContext(chat: PaperChat, limit = 24000, question = ''): string {
     if(!Number.isSafeInteger(limit)||limit<0)throw new Error('대화 문맥 길이는 0 이상의 정수입니다. 0은 전체입니다.');
+    const turns=chat.turns.map(turn=>({
+        role:turn.role,text:turn.role==='assistant'?answerContext(turn.text):turn.text,
+    }));
     const blocks: string[] = []; let size = 0;
-    for (let i = chat.turns.length - 1; i >= 0; i--) {
-        const t = chat.turns[i], block = `${t.role === 'user' ? '사용자' : 'AI'}: ${t.text}`;
+    for (let i = turns.length - 1; i >= 0; i--) {
+        const t = turns[i], block = `${t.role === 'user' ? '사용자' : 'AI'}: ${t.text}`;
         if (limit>0 && size + block.length + (blocks.length?2:0) > limit) break;
         size += block.length + (blocks.length?2:0); blocks.unshift(block);
     }
-    const older=chat.turns.slice(0,chat.turns.length-blocks.length);
+    const older=turns.slice(0,turns.length-blocks.length);
     if(limit>0 && older.length && question.trim()){
         const terms=new Set(tokens(question));
         const budget=blocks.length ? Math.floor(limit/3) : limit;
@@ -98,6 +165,13 @@ export function relevantPapers(papers: ResearchPaper[], current: ResearchPaper, 
     }).filter(x => x.score > 0).sort((a,b) => b.score - a.score||a.p.title.localeCompare(b.p.title)).map(x => x.p);
     return cap===0?ranked:ranked.slice(0,cap);
 }
-export function chatMarkdown(chat: PaperChat, paper: ResearchPaper,disclosures:'callout'|'html'|'plain'='callout',normalizeMath=true): string {
-    return `# ${chat.title}\n\n논문: [[${paper.notePath}]]\n\n${chat.imported?'문라이트에서 가져온 대화 · 원본 메시지 순서 유지':'AI 대화 기록'} · 주장과 인용은 원문 확인이 필요합니다.\n\n` + (chat.rawPath?`원본: [[${chat.rawPath}]]\n\n`:'') + (chat.sourceUrl?`출처: ${chat.sourceUrl}\n\n`:'') + (chat.derivedFrom?.length ? '원본 대화: '+[...new Set(chat.derivedFrom.map(s=>s.path?`[[${s.path}]]`:s.chatId))].join(', ')+'\n\n' : '') + chat.turns.map(t => `## ${t.role === 'user' ? '사용자' : 'AI'} · ${t.imported?'가져온 메시지':t.at}\n\n${researchMarkdown(t.imported?repairImportedMarkdown(t.text):t.text,disclosures,normalizeMath)}${t.continuation?'\n\n_출력 한도에서 중단 · 논문 대화에서 이어받을 수 있습니다._':''}${t.source?'\n\n'+chatSourceMarkdown(t.source):''}`).join('\n\n---\n\n');
+export function chatMarkdown(chat: PaperChat, paper: ResearchPaper,disclosures:'callout'|'html'|'plain'='callout',normalizeMath=true,formatPdfCitations=true): string {
+    const original=formatPdfCitations?originalPdfPages(paper):undefined;
+    const turnBody=(turn:ChatTurn)=>turn.imported?repairImportedMarkdown(turn.text)
+        :turn.role==='assistant'?linkSupplementaryCitations(turn.text,[],original):turn.text;
+    return `# ${chat.title}\n\n논문: [[${paper.notePath}]]\n\n${chat.imported?'문라이트에서 가져온 대화 · 원본 메시지 순서 유지':'AI 대화 기록'} · 주장과 인용은 원문 확인이 필요합니다.\n\n` + (chat.rawPath?`원본: [[${chat.rawPath}]]\n\n`:'') + (chat.sourceUrl?`출처: ${chat.sourceUrl}\n\n`:'') + (chat.derivedFrom?.length ? '원본 대화: '+[...new Set(chat.derivedFrom.map(s=>s.path?`[[${s.path}]]`:s.chatId))].join(', ')+'\n\n' : '') + chat.turns.map(t => `## ${t.role === 'user' ? '사용자' : 'AI'} · ${t.imported?'가져온 메시지':t.at}\n\n${researchMarkdown(turnBody(t),disclosures,normalizeMath,formatPdfCitations)}${t.continuation?'\n\n_출력 한도에서 중단 · 논문 대화에서 이어받을 수 있습니다._':''}${t.source?'\n\n'+chatSourceMarkdown(t.source,formatPdfCitations?t.text:''):''}`).join('\n\n---\n\n');
+}
+
+export function isGeneratedChatNote(text:string,chat:PaperChat,paper:ResearchPaper) {
+    return text===chatMarkdown(chat,paper)||text===chatMarkdown(chat,paper,'callout',true,false);
 }

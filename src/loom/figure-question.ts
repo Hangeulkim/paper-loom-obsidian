@@ -1,12 +1,53 @@
 export interface FigureRequest {label:string;number:string;panel?:string}
 // PDF small caps may be extracted as separate letter items.
 const pdfFigureLabel='(?:f\\s*i\\s*g(?:\\s*u\\s*r\\s*e)?\\.?\\s*|그림\\s*)';
+export function figureRequests(text:string):FigureRequest[] {
+    const requests=new Map<string,FigureRequest>();
+    const multiplePanels=new Set<string>();
+    for(const match of text.matchAll(/(?:(\bsupplement(?:ary|al)?\s+)?\bfig(?:ure)?\.?\s*|그림\s*)(S?\d+)(?:\s*[-–]?\s*([a-z])(?!\w))?(?![\w\d])/gi)){
+        const number=(match[1]?'S'+match[2].replace(/^S/i,''):match[2]).toUpperCase();
+        const panel=match[3]?.toUpperCase();
+        const request=requests.get(number);
+        if(request?.panel&&panel&&request.panel!==panel)multiplePanels.add(number);
+        const after=text.slice((match.index??0)+match[0].length);
+        if(panel&&/^\s*(?:[-–—~&,/]|및|와|과|이랑|랑|부터|하고|and\b)\s*(?:S?\d+\s*)?[a-z](?!\w)/i.test(after))multiplePanels.add(number);
+        if(!request||(!request.panel&&panel))requests.set(number,{label:`Figure ${number}`,number,panel});
+    }
+    for(const number of multiplePanels)requests.get(number)!.panel=undefined;
+    return [...requests.values()];
+}
 export function figureRequest(question:string):FigureRequest|undefined {
-    const matches=[...question.matchAll(/(?:(\bsupplement(?:ary|al)?\s+)?\bfig(?:ure)?\.?\s*|그림\s*)(S?\d+)(?:\s*[-–]\s*([a-z])|([a-z]))?(?![\w\d])/gi)];
-    if(!matches.length)return;
-    const labels=[...new Set(matches.map(m=>(m[1] ? 'S'+m[2].replace(/^S/i,'') : m[2]).toUpperCase()))];
-    if(labels.length!==1)throw new Error('한 번에 설명할 Figure 번호 하나를 지정하세요. 여러 그림은 각각 질문할 수 있습니다.');
-    return {label:`Figure ${labels[0]}`,number:labels[0],panel:(matches[0][3]||matches[0][4])?.toUpperCase()};
+    const requests=figureRequests(question);
+    if(requests.length>1)throw new Error('한 번에 설명할 Figure 번호 하나를 지정하세요. 여러 그림은 각각 질문할 수 있습니다.');
+    return requests[0];
+}
+export function figuresInQuestion(question:string) {
+    return new Map(figureRequests(question).map(request=>[request.number,request]));
+}
+export function readAnswerFigures(text:string) {
+    const line=text.match(/^PAPER_FIGURES:[ \t]*(.*)$/m);
+    if(!line)return {answer:text,figures:[] as FigureRequest[]};
+    const answer=text.replace(line[0],'').trim();
+    const body=answer.split(/^FOLLOW_UPS:/m,1)[0];
+    const mentions=figureRequests(body);
+    try{
+        const labels:unknown=JSON.parse(line[1]);
+        if(Array.isArray(labels)){
+            const requested=labels.flatMap(label=>typeof label==='string'?figureRequests(label):[]);
+            const explicitPanels=new Set(requested.filter(request=>request.panel).map(request=>request.number));
+            const chosen=new Map<string,FigureRequest>();
+            for(const request of requested){
+                if(!request.panel&&explicitPanels.has(request.number))continue;
+                const mention=request.panel
+                    ? figurePanelMention(body,request)?request:undefined
+                    : mentions.find(item=>item.number===request.number);
+                if(mention)chosen.set(mention.label+(mention.panel||''),mention);
+            }
+            const order=(request:FigureRequest)=>body.search(new RegExp(figurePattern(request),'i'));
+            return {answer,figures:[...chosen.values()].sort((a,b)=>order(a)-order(b))};
+        }
+    }catch{/* A missing figure list must not hide the answer. */}
+    return {answer,figures:[] as FigureRequest[]};
 }
 function figurePattern(request:FigureRequest) {
     if (!request.number.startsWith('S')) return pdfFigureLabel+request.number;
@@ -16,12 +57,25 @@ function figurePattern(request:FigureRequest) {
 export function figureMention(text:string,request:FigureRequest):boolean {
     return new RegExp(`(?:\\b|(?=그림))${figurePattern(request)}(?![\\d])`,'i').test(text);
 }
+export function figurePanelMention(text:string,request:FigureRequest):boolean {
+    if(!request.panel)return figureMention(text,request);
+    return new RegExp(`(?:\\b|(?=그림))${figurePattern(request)}\\s*[-–]?\\s*${request.panel}(?![\\da-z])`,'i').test(text);
+}
 export function captionHeading(line:string,request:FigureRequest):boolean {
     return new RegExp(`^\\s*${figurePattern(request)}\\s*[.:|–—-]`,'i').test(line);
 }
 export function figureCaption(lines:string[],request:FigureRequest):string|undefined {
     const pattern=new RegExp(`^\\s*${figurePattern(request)}(?![\\da-z])(?:\\s*[.:|–—-]|\\s+)`,'i');
     return lines.find(line=>captionHeading(line,request))??lines.find(line=>pattern.test(line));
+}
+export function indexedFigureHeadings(text:string) {
+    const heading=new RegExp(`(?:\\b|(?=그림))(?:supplement(?:ary|al)?\\s+)?${pdfFigureLabel}(?:S\\s*)?\\d+\\s*[.:|–—-]\\s+`,'gi');
+    return [...text.matchAll(heading)].flatMap(match=>{
+        const label=match[0].replace(/f\s*i\s*g(?:\s*u\s*r\s*e)?\.?/i,'Figure ').replace(/\bS\s+(?=\d)/i,'S');
+        const figure=figureRequests(label)[0];
+        const title=text.slice(match.index!+match[0].length).match(/^[^\r\n.!?]{8,160}/)?.[0].replace(/\s+/g,' ').trim();
+        return figure&&title ? [{figure,title}] : [];
+    });
 }
 export function textLines(items:{str:string;transform:number[]}[]):string[]{
     const lines:{y:number;parts:{x:number;text:string}[]}[]=[];

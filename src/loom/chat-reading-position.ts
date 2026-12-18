@@ -1,6 +1,6 @@
 import type { App } from 'obsidian';
 
-interface Position { turn:number; fraction:number; block?:number; blockFraction?:number }
+interface Position { turn:number; key?:string; fraction:number; block?:number; blockFraction?:number }
 const blocks='.pl-turn-body :is(p,li,h1,h2,h3,h4,h5,h6,pre,tr)';
 
 export function chatReadingPosition(app:App,paperId:string,chatId:string,panel:HTMLElement,scroller:HTMLElement) {
@@ -11,6 +11,7 @@ export function chatReadingPosition(app:App,paperId:string,chatId:string,panel:H
     let restoring=false,ready=false,timer:number|undefined;
     let pending:Position|undefined;
     let observer:ResizeObserver|undefined;
+    let anchor=stored;
     const visible=()=>panel.isConnected&&panel.getBoundingClientRect().height>0&&scroller.clientHeight>0;
     const flush=()=>{
         if(!pending)return;
@@ -25,7 +26,7 @@ export function chatReadingPosition(app:App,paperId:string,chatId:string,panel:H
         if(!turn)return;
         const rect=turn.getBoundingClientRect();
         if(!rect.height||rect.top>=bounds.bottom)return;
-        pending={turn:Number(turn.dataset.chatTurn),fraction:Math.max(0,(bounds.top-rect.top)/rect.height)};
+        pending={turn:Number(turn.dataset.chatTurn),key:turn.dataset.chatTurnKey,fraction:Math.max(0,(bounds.top-rect.top)/rect.height)};
         const items=Array.from(turn.querySelectorAll<HTMLElement>(blocks));
         const index=items.findIndex(el=>{const r=el.getBoundingClientRect();return r.top<=bounds.top&&r.bottom>bounds.top;});
         if(index>=0){
@@ -37,13 +38,15 @@ export function chatReadingPosition(app:App,paperId:string,chatId:string,panel:H
         timer=win.setTimeout(flush,120);
     };
     const restore=()=>{
-        if(!restoring||!stored||!visible())return;
-        const turn=panel.querySelector<HTMLElement>(`[data-chat-turn="${stored.turn}"]`);
+        const position=anchor;
+        if(!restoring||!position||!visible())return;
+        const turn=(position.key&&Array.from(panel.querySelectorAll<HTMLElement>('[data-chat-turn-key]')).find(el=>el.dataset.chatTurnKey===position.key))
+            ||panel.querySelector<HTMLElement>(`[data-chat-turn="${position.turn}"]`);
         if(!turn)return;
-        const block=stored.block===undefined?undefined:turn.querySelectorAll(blocks)[stored.block];
+        const block=position.block===undefined?undefined:turn.querySelectorAll(blocks)[position.block];
         const rect=(block??turn).getBoundingClientRect();
-        const fraction=block?(stored.blockFraction??0):stored.fraction;
-        if(rect.height)scroller.scrollTop+=rect.top-scroller.getBoundingClientRect().top+rect.height*fraction;
+        const fraction=block?(position.blockFraction??0):position.fraction;
+        if(rect.height)scroller.scrollTop+=rect.top-scroller.getBoundingClientRect().top-scroller.clientTop+rect.height*fraction;
     };
     // Startup can render a hidden tab and later resize it when the PDF and
     // images finish loading. Keep the saved anchor until the reader acts.
@@ -52,12 +55,22 @@ export function chatReadingPosition(app:App,paperId:string,chatId:string,panel:H
     const layoutEvents=['wheel','pointerdown','touchstart','keydown'] as const;
     const interactionRoot=panel.closest('.pl-assistant')??scroller;
     for(const event of layoutEvents)interactionRoot.addEventListener(event,release,{capture:true,passive:true});
+    const checkpoint=()=>{capture();flush();};
+    const visibility=()=>{if(panel.ownerDocument.visibilityState==='hidden')checkpoint();};
+    win.addEventListener('pagehide',checkpoint);
+    panel.ownerDocument.addEventListener('visibilitychange',visibility);
     return {
         turn:stored?.turn,
-        ready(shouldRestore:boolean){
+        ready(question?:HTMLElement){
             if(!panel.isConnected)return;
             ready=true;
-            restoring=!!(shouldRestore&&!interacted&&stored&&Number.isInteger(stored.turn)&&Number.isFinite(stored.fraction));
+            if(question&&!interacted){
+                anchor={turn:Number(question.dataset.chatTurn),key:question.dataset.chatTurnKey,fraction:0};
+                // A job can redraw the pane again before its Markdown has acquired its final height.
+                pending=anchor;
+                flush();
+            }
+            restoring=!!(!interacted&&anchor&&Number.isInteger(anchor.turn)&&Number.isFinite(anchor.fraction));
             if(restoring){
                 observer=new ResizeObserver(restore);
                 observer.observe(scroller);
@@ -66,16 +79,38 @@ export function chatReadingPosition(app:App,paperId:string,chatId:string,panel:H
             }
             if(visible())app.saveLocalStorage(paperKey,chatId);
             scroller.addEventListener('scroll',capture,{passive:true});
-            if(!shouldRestore)capture();
         },
         close(){
-            if(!restoring&&panel.ownerDocument.hasFocus())capture();
+            checkpoint();
             win.clearTimeout(timer);flush();
             ready=false;release();
+            win.removeEventListener('pagehide',checkpoint);
+            panel.ownerDocument.removeEventListener('visibilitychange',visibility);
             for(const event of layoutEvents)interactionRoot.removeEventListener(event,release,true);
             scroller.removeEventListener('scroll',capture);
         }
     };
+}
+
+export function watchChatReading(panel:HTMLElement,scroller:HTMLElement,signal:AbortSignal,onRead:()=>void) {
+    let start:number|undefined;
+    let expires=0;
+    const intent=()=>{
+        start=scroller.scrollTop;
+        expires=performance.now()+400;
+    };
+    const options={passive:true,signal};
+    panel.addEventListener('wheel',intent,options);
+    panel.addEventListener('touchmove',intent,options);
+    panel.addEventListener('pointerdown',event=>{
+        if(event.target===panel)intent();
+    },options);
+    panel.addEventListener('keydown',event=>{
+        if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key))intent();
+    },options);
+    scroller.addEventListener('scroll',()=>{
+        if(panel.isConnected&&start!==undefined&&performance.now()<=expires&&Math.abs(scroller.scrollTop-start)>1)onRead();
+    },options);
 }
 export function lastReadChat(app:App,paperId:string):unknown {
     return app.loadLocalStorage('paper-loom:reading:'+paperId);

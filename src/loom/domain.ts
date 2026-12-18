@@ -18,6 +18,7 @@ export interface ResearchPaper extends Paper {
     abstractSource?:{url:string;provider:string;matchedBy:string;at:string;path:string};
     tags?:string[];
     importance?:import('./paper-labels').PaperImportance;
+    suggestedPriority?:{paperTitle:string;sharedTerms:string[]};
     analysisPaths?:string[];
     terms?: import("./prompts").PaperTerm[];
     threeLineSummary?: string;

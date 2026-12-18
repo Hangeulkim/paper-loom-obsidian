@@ -1,5 +1,5 @@
 /** Apply prose changes without touching fenced blocks or inline code spans. */
-function mapProse(text:string,transform:(text:string)=>string):string {
+export function mapResearchProse(text:string,transform:(text:string)=>string):string {
  const inline=(body:string)=>{const pattern=/(?<!\\)(`+)[\s\S]*?\1/g;let result='',at=0;for(const match of body.matchAll(pattern)){result+=transform(body.slice(at,match.index))+match[0];at=match.index!+match[0].length;}return result+transform(body.slice(at));};
  let fence='',chunk='',result='';
  for(const line of text.split(/(?<=\n)/)){
@@ -11,12 +11,21 @@ function mapProse(text:string,transform:(text:string)=>string):string {
 }
 /** Translate AI LaTeX delimiters without rewriting code examples or link destinations. */
 export function normalizeMathMarkdown(text:string):string {
- return mapProse(text,body=>body.split(/(!?\[[^\]\n]*\]\([^\n]*?\))/g).map((part,i)=>i%2?part:part
+ return mapResearchProse(text,body=>body.split(/(!?\[[^\]\n]*\]\([^\n]*?\))/g).map((part,i)=>i%2?part:part
   .replace(/(?<!\\)\\\[([\s\S]*?)(?<!\\)\\\]/g,(_all,math:string)=>math.trim()?`\n\n$$\n${math.trim()}\n$$\n\n`:_all)
   .replace(/(?<!\\)\\\(([\s\S]*?)(?<!\\)\\\)/g,(_all,math:string)=>math.trim()?`$${math.trim()}$`:_all)).join(''));
 }
 function localImportImagePath(path:string):boolean {
  return !/[\\:]|%[0-9a-f]{2}/i.test(path)&&!path.startsWith('/')&&!path.split('/').some(part=>part==='.'||part==='..')&&/\/대화\/첨부\/문라이트 그림 [a-f0-9]{20}\.(png|jpg|gif|webp)$/.test(path);
+}
+export function answerImageKind(path:string):'marked'|'question'|undefined {
+ if(/[\\:#|<>\u0000-\u001f]|%[0-9a-f]{2}/i.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..'))return;
+ const match=path.match(/\/대화\/첨부\/(그림 설명|질문 그림) [a-f0-9]{16}(?: \(\d+\))?\.png$/);
+ return match?.[1]==='그림 설명'?'marked':match?'question':undefined;
+}
+const wikiImage=/!\[\[(?:([^\[\]\r\n]+)\]\])?/g;
+export function withoutAnswerImageEmbeds(text:string):string {
+ return mapResearchProse(text,prose=>prose.replace(wikiImage,(whole,path?:string)=>path&&answerImageKind(path)?whole.slice(1):whole));
 }
 function outsideLinksAndMath(body:string,transform:(text:string)=>string):string {
  return body.split(/(!?\[[^\]\n]*\]\([^\n]*?\)|\$\$[\s\S]*?\$\$|(?<!\\)\$[^\$\n]*\$)/g).map((part,i)=>i%2?part:transform(part)).join('');
@@ -24,7 +33,7 @@ function outsideLinksAndMath(body:string,transform:(text:string)=>string):string
 /** Move a closing punctuation suffix outside bold when a Korean particle blocks
  * CommonMark's closing delimiter. Visible words and whitespace stay unchanged. */
 export function repairKoreanEmphasis(text:string):string {
- return mapProse(text,body=>outsideLinksAndMath(body,part=>part
+ return mapResearchProse(text,body=>outsideLinksAndMath(body,part=>part
   .replace(/(?<![\\*])\*\*([^*\n$]+?)([\p{P}]+)\*\*(?=[가-힣])/gu,(whole,content:string,punctuation:string,offset:number)=>{
    // Do not reinterpret punctuation-only, escaped, or invalid opening runs.
    if(!/[\p{L}\p{N}]$/u.test(content)||content.includes('\\')||
@@ -33,8 +42,15 @@ export function repairKoreanEmphasis(text:string):string {
   })));
 }
 /** Keep research links clickable, allow local attachments, and never load remote images automatically. */
-export function researchMarkdown(text:string,disclosures:'callout'|'html'|'plain'='callout',normalizeMath=true):string {
-    const safe=mapProse(repairKoreanEmphasis(normalizeMath?normalizeMathMarkdown(text):text),prose=>prose.replace(/!\[\[/g,'[[')
+export function researchMarkdown(text:string,disclosures:'callout'|'html'|'plain'='callout',normalizeMath=true,formatPdfCitations=true):string {
+    const citations=formatPdfCitations?mapResearchProse(text,prose=>prose.replace(/(?<!!)\[\[([^\[\]\r\n|]+?\.pdf)#page=([1-9]\d*)\\?\|([^\[\]\r\n|]*?· PDF p\.\d+)\]\]/gi,
+        (_all,path:string,page:string,label:string)=>{
+            const cleanLabel=label.startsWith('원문 PDF · ')?label.slice('원문 PDF · '.length):label;
+            const destination=path.split('/').map(part=>encodeURIComponent(part).replace(/[()]/g,c=>c==='('? '%28':'%29')).join('/');
+            return `[${cleanLabel}](${destination}#page=${page})`;
+        })):text;
+    const safe=mapResearchProse(repairKoreanEmphasis(normalizeMath?normalizeMathMarkdown(citations):citations),prose=>prose
+        .replace(wikiImage,(whole,path?:string)=>path&&answerImageKind(path)?whole:whole.slice(1))
         .replace(/!\[([^\]]*)\](\s*\([^\n]*?\)|\s*\[[^\]]*\])/g,(whole,alt:string,target:string)=>{
             const match=target.match(/^\s*\(<([^<>\r\n]+)>\)$/),path=match?.[1];
             const local=path&&localImportImagePath(path);
@@ -49,7 +65,7 @@ export function researchMarkdown(text:string,disclosures:'callout'|'html'|'plain
     if(disclosures!=='callout')return safe;
     // MarkdownRenderer parses blank-separated HTML blocks independently. Native
     // Obsidian callouts keep Markdown paragraphs and quotes inside one disclosure.
-    return mapProse(safe,prose=>prose.replace(/<details>\s*<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi,(_all,title:string,body:string)=>
+    return mapResearchProse(safe,prose=>prose.replace(/<details>\s*<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi,(_all,title:string,body:string)=>
         `\n\n> [!info]- ${title.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim()||'펼쳐 보기'}\n${body.trim().split('\n').map(line=>'> '+line).join('\n')}\n\n`)
         .replace(/<\/?(?:details|summary)>/gi,''));
 }
@@ -57,7 +73,7 @@ export function researchMarkdown(text:string,disclosures:'callout'|'html'|'plain
 export function repairImportedMarkdown(text:string):string {
  // Moonlight's text-node serializer escapes literal markers left by its renderer.
  // Recover only the observed paired bold + punctuation + Korean-particle form.
- const imported=mapProse(text,body=>outsideLinksAndMath(body,part=>part.replace(/(?<!\\)\\\*\\\*([^\\*\n$]+[\p{P}])\\\*\\\*(?=[가-힣])/gu,'**$1**')));
+ const imported=mapResearchProse(text,body=>outsideLinksAndMath(body,part=>part.replace(/(?<!\\)\\\*\\\*([^\\*\n$]+[\p{P}])\\\*\\\*(?=[가-힣])/gu,'**$1**')));
  const repaired=repairKoreanEmphasis(imported);
  let fence='',blank=0;const lines:string[]=[];
  for(const line of repaired.split('\n')){

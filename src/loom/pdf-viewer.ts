@@ -1,5 +1,6 @@
 import { setIcon } from 'obsidian';
 import {zoomPicker} from './reader-zoom';
+import {readerKeys} from './reader-shortcuts';
 import {highlightParts} from './search-highlight';
 import { pdfErrorMessage } from './pdf-support';
 import { getDocument, PDFWorker, TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
@@ -12,6 +13,8 @@ export class PaperPdfViewer {
     private worker: Worker;
     private workerUrl: string;
     private loading;
+    private ready:Promise<void>;
+    private zoom:ReturnType<typeof zoomPicker>;
     private pdfWorker: PDFWorker;
     private pdf: PDFDocumentProxy | null = null;
     private figureRenderTasks=new Set<RenderTask>();
@@ -24,6 +27,7 @@ export class PaperPdfViewer {
     private get pageWidth(){return Math.round(this.host.clientWidth*this.zoomPercent/100);}
     private resizing=false;
     private resizeAnchor?:number;
+    private jumpDuringResize?:number;
     private pageNumber = 1;
     private pages = new Map<number,PdfPageView>();
     private status: HTMLElement;
@@ -42,7 +46,7 @@ export class PaperPdfViewer {
     setSearchTerms(terms:string[]){this.searchTerms=terms;this.paintSearch();}
     private paintSearch(){for(const state of this.pages.values())for(const span of Array.from(state.layer.querySelectorAll<HTMLElement>("span[role=presentation]"))){const text=span.textContent||"";span.replaceChildren();for(const part of highlightParts(text,this.searchTerms)){const node=part.match?this.host.ownerDocument.createElement("mark"):this.host.ownerDocument.createTextNode(part.text);if(part.match)node.textContent=part.text;span.appendChild(node);}}}
     private start: {x:number;y:number} | null = null;
-    constructor(private host: HTMLElement, data: ArrayBuffer, private annotations: () => Annotation[], private selected: (selection: PdfSelection) => void, private initialPage = 1, private moved: (page:number) => void = () => {}, resourceBase = '', focus?:{active:boolean;toggle:()=>void}, private zoomPercent=100, zoomChanged?:(value:number)=>void) {
+    constructor(private host: HTMLElement, data: ArrayBuffer, private annotations: () => Annotation[], private selected: (selection: PdfSelection) => void, private initialPage = 1, private moved: (page:number) => void = () => {}, resourceBase = '', focus?:{active:boolean;toggle:()=>void}, private zoomPercent=100, zoomChanged?:(value:number)=>void, source?:{label:string;back?:()=>void}) {
         this.workerUrl = URL.createObjectURL(new Blob([workerSource], {type:'text/javascript'}));
         this.worker = new Worker(this.workerUrl, {type:'module'});
         const pdfWorker = this.pdfWorker = PDFWorker.create({port:this.worker});
@@ -59,19 +63,23 @@ export class PaperPdfViewer {
             button.onclick=()=>{void action();};
             return button;
         };
-        iconButton('이전 페이지','chevron-left',()=>this.show(this.pageNumber-1));
+        const previous=iconButton('이전 페이지','chevron-left',()=>this.stepPage(-1));
+        previous.title+=` (${readerKeys.previous} / ←)`;
+        previous.setAttribute('aria-keyshortcuts',readerKeys.previous+' ArrowLeft');
         const input=this.pageInput=navigation.createEl('input',{type:'number',attr:{'aria-label':'이동할 PDF 페이지',title:'페이지 번호를 입력하고 Enter'}});
         input.min='1';input.value=String(this.initialPage);
         this.pageCount=navigation.createSpan({cls:'pl-pdf-page-count'});
         const jump=()=>this.show(Number(input.value));
         input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();void jump();}});
         iconButton('페이지 이동','corner-down-left',jump);
-        iconButton('다음 페이지','chevron-right',()=>this.show(this.pageNumber+1));
-        zoomPicker(toolbar,host,'논문 배율',this.zoomPercent,value=>{
+        const next=iconButton('다음 페이지','chevron-right',()=>this.stepPage(1));
+        next.title+=` (${readerKeys.next} / →)`;
+        next.setAttribute('aria-keyshortcuts',readerKeys.next+' ArrowRight');
+        this.zoom=zoomPicker(toolbar,host,'논문 배율',this.zoomPercent,value=>{
             this.zoomPercent=value;
             zoomChanged?.(value);
             void this.relayout();
-        });
+        },true);
         const options=toolbar.createEl('details',{cls:'pl-pdf-options'});
         options.createEl('summary',{text:'PDF 도구'});
         const selection=options.createDiv({cls:'pl-pdf-options-body'});
@@ -80,12 +88,21 @@ export class PaperPdfViewer {
             control.onclick=()=>{options.open=false;void action();};
             return control;
         };
-        const figure=button('그림 영역 선택',()=>{this.figureMode=!this.figureMode;figure.textContent=this.figureMode?'그림 선택 끝내기':'그림 영역 선택';toolbar.toggleClass('is-selecting-figure',this.figureMode);for(const state of this.pages.values())state.el.toggleClass('pl-figure-mode',this.figureMode);});
-        button('선택 문장 가져오기',()=>this.capture());
-        if(focus){let active=focus.active;const b=button(active?'도우미 함께 보기':'논문만 보기',()=>{this.resizeAnchor=this.pageNumber;active=!active;b.textContent=active?'도우미 함께 보기':'논문만 보기';focus.toggle();void this.relayout();});b.dataset.readerFocus='true';}
+        if(!source){
+            const figure=button('그림 영역 선택',()=>{this.figureMode=!this.figureMode;figure.textContent=this.figureMode?'그림 선택 끝내기':'그림 영역 선택';toolbar.toggleClass('is-selecting-figure',this.figureMode);for(const state of this.pages.values())state.el.toggleClass('pl-figure-mode',this.figureMode);});
+            button('선택 문장 가져오기',()=>this.capture());
+        }
+        if(focus){let active=focus.active;const b=button(active?'도우미 함께 보기':'논문만 보기',()=>{this.resizeAnchor=this.pageNumber;active=!active;b.textContent=active?'도우미 함께 보기':'논문만 보기';focus.toggle();void this.relayout();});b.dataset.readerFocus='true';b.title=`논문만 보기 전환 (${readerKeys.focusMode})`;b.setAttribute('aria-keyshortcuts',readerKeys.focusMode);}
+        selection.createEl('small',{text:`${readerKeys.previous}/${readerKeys.next} 페이지 · ${readerKeys.up}/${readerKeys.down} 스크롤 · ${readerKeys.zoomOut}/${readerKeys.zoomIn} 배율 · ${readerKeys.resetZoom} 초기화 · ${readerKeys.question} 질문 입력`});
+        if(source){
+            const location=toolbar.createDiv({cls:'pl-pdf-source pl-control-row'});
+            location.createEl('span',{text:source.label,attr:{title:source.label}});
+            if(source.back)location.createEl('button',{text:'원문으로 돌아가기',attr:{type:'button'}}).onclick=source.back;
+        }
         this.status=toolbar.createEl('span',{cls:'pl-pdf-status',text:'PDF 불러오는 중…'});
         host.addEventListener('scroll',this.onScroll,{passive:true});
-        void this.loading.promise.then(async pdf=>{if(this.closed){void this.loading.destroy();return;}this.pdf=pdf;await this.createPages();await this.show(this.initialPage);}).catch(e=>{if(!this.closed)this.status.textContent=`PDF 표시 실패: ${pdfErrorMessage(e)} · 목록의 PDF 열기를 사용하세요.`;});
+        this.ready=this.loading.promise.then(async pdf=>{if(this.closed)return;this.pdf=pdf;await this.createPages();}).catch(e=>{if(!this.closed)this.status.textContent=`PDF 표시 실패: ${pdfErrorMessage(e)} · 목록의 PDF 열기를 사용하세요.`;});
+        void this.show(this.initialPage);
     }
     private activate(n:number){if(!this.pdf)return;this.pageNumber=n;this.pageInput.value=String(n);this.pageInput.max=String(this.pdf.numPages);this.moved(n);this.pageCount.textContent=`/ ${this.pdf.numPages}`;this.status.textContent='';}
     private onScroll=()=>{
@@ -129,6 +146,9 @@ export class PaperPdfViewer {
         this.resizeAnchor=undefined;
         } finally {
             this.resizing=false;
+            const jump=this.jumpDuringResize;
+            this.jumpDuringResize=undefined;
+            if(jump!==undefined)void this.show(jump);
             if(!this.closed && this.host.clientWidth && this.pageWidth!==this.renderedWidth)void this.relayout();
             else this.onScroll();
         }
@@ -151,9 +171,17 @@ export class PaperPdfViewer {
         const pending=work();state.pending=pending;await pending;if(state.pending===pending)state.pending=undefined;
     }
     async show(n:number){
-        if(this.closed||!this.pdf||!Number.isInteger(n)||n<1||n>this.pdf.numPages)return;
-        this.activate(n);const el=this.pages.get(n)!.el;this.host.scrollTop+=el.getBoundingClientRect().top-this.host.getBoundingClientRect().top-this.toolbar.offsetHeight;await this.renderPage(n);
+        if(!this.pages.size)await this.ready;
+        const target=this.pages.get(n);
+        if(this.closed||!target)return;
+        if(this.resizing){this.jumpDuringResize=n;return;}
+        this.activate(n);this.host.scrollTop+=target.el.getBoundingClientRect().top-this.host.getBoundingClientRect().top-this.toolbar.offsetHeight;await this.renderPage(n);
     }
+    async stepPage(direction:number){
+        await this.show((this.jumpDuringResize??this.pageNumber)+direction);
+    }
+    stepZoom(direction:number){this.zoom.step(direction);}
+    resetZoom(){this.zoom.reset();}
     private async captureFigure(rect:NormalRect) {
         if(!this.pdf||this.closed)return;
         const pageNumber=this.pageNumber,generation=this.generation,figureGeneration=++this.figureGeneration;
@@ -224,5 +252,5 @@ export class PaperPdfViewer {
         }
         return result.filter((rect,index)=>result.findIndex(other=>other.x===rect.x&&other.y===rect.y&&other.width===rect.width&&other.height===rect.height)===index);
     }
-    destroy() {for(const task of this.figureRenderTasks)task.cancel();this.resizeObserver?.disconnect();this.observer?.disconnect();this.host.removeEventListener('scroll',this.onScroll);this.closed=true;this.generation++;for(const state of this.pages.values()){state.task?.cancel();state.textLayer?.cancel();state.canvas.width=0;}const timer=setTimeout(()=>this.worker.terminate(),1000);void this.loading.destroy().catch(()=>{}).finally(()=>{clearTimeout(timer);this.pdfWorker.destroy();this.worker.terminate();});URL.revokeObjectURL(this.workerUrl);}
+    destroy() {for(const task of this.figureRenderTasks)task.cancel();this.resizeObserver?.disconnect();this.observer?.disconnect();this.zoom.destroy();this.host.removeEventListener('scroll',this.onScroll);this.closed=true;this.generation++;for(const state of this.pages.values()){state.task?.cancel();state.textLayer?.cancel();state.canvas.width=0;}const timer=setTimeout(()=>this.worker.terminate(),1000);void this.loading.destroy().catch(()=>{}).finally(()=>{clearTimeout(timer);this.pdfWorker.destroy();this.worker.terminate();});URL.revokeObjectURL(this.workerUrl);}
 }

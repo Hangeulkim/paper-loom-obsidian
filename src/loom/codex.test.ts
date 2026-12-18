@@ -32,6 +32,23 @@ it('rejects unexpected tool events and unfinished answers', async () => {
             await expect(askCodex(path,'','Instructions','Q',new AbortController().signal)).rejects.toThrow();
         });
 });
+it('accepts the current web search envelope while rejecting shell execution and empty envelopes',async()=>{
+ const started={type:'item.started',item:{type:'tool_call',tool:'exec',id:'item_0'}};
+ const ended={...started,type:'item.completed'};
+ const web={type:'item.completed',item:{type:'web_search',id:'item_1'}};
+ const command={type:'item.started',item:{type:'command_execution',id:'item_2'}};
+ const done=[{type:'item.completed',item:{type:'agent_message',text:'found'}},{type:'turn.completed'}];
+ const check=async(records:unknown[],ok:boolean)=>{
+  await fixture(login+records.map(record=>'console.log('+JSON.stringify(JSON.stringify(record))+');').join('\n'),async path=>{
+   const result=askCodex(path,'','I','search',new AbortController().signal,undefined,undefined,undefined,undefined,true);
+   if(ok)await expect(result).resolves.toBe('found');
+   else await expect(result).rejects.toThrow();
+  });
+ };
+ await check([started,web,ended,...done],true);
+ await check([started,ended,...done],false);
+ await check([started,command,web,ended,...done],false);
+});
 it('cancels an actual subprocess and removes its temporary figure and instructions', async () => {
     const before = new Set(await readdir(tmpdir()));
     await fixture(login + `setInterval(()=>{},1000);`, async path => {
