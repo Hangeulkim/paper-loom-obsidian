@@ -177,6 +177,10 @@ const DEFAULT: State = { version: 1, config: { folder: 'Paper Loom', provider: '
 const syncSecretId=(o:SyncOptions)=>'paper-loom-sync-'+o.mode+'-'+createHash('sha256').update(o.mode==='gitlab'?o.host.trim():'github.com').digest('hex').slice(0,16);
 const secretId = (p: string) => `paper-loom-${p}-api-key`;
 const safe = (s: string) => escapeNoteText(s);
+function publicAbstractMarkdown(abstract:string,source:Pick<NonNullable<ResearchPaper['abstractSource']>,'provider'|'url'|'matchedBy'>){
+    const url=source.url.replace(/[<>]/g,'');
+    return `## 공개 초록\n\n${abstract}\n\n출처: [${source.provider}](<${url}>)\n\n논문 일치 확인: ${source.matchedBy}`;
+}
 type AnswerReady = (chat:PaperChat)=>void|Promise<void>;
 type AnswerDelivery = {paperId:string;chatId:string;question:string;status:string;phase:'pending'|'figures'|'error';keepReading?:boolean};
 async function folders(plugin: PaperLoom, path: string): Promise<void> { const parts = path.split('/'); for (let i = 1; i <= parts.length; i++) {
@@ -1336,8 +1340,16 @@ export default class PaperLoom extends Plugin {
     async repairManagedLinks(signal:AbortSignal){
         const candidates:{path:string;body:string;legacy?:string[]}[]=[];
         for(const chat of this.state.chats||[]){const paper=this.state.papers.find(p=>p.id===chat.paperId);if(paper&&chat.path)candidates.push({path:chat.path,body:chatMarkdown(chat,paper),legacy:[chatMarkdown(chat,paper,'plain'),chatMarkdown(chat,paper,'html'),...(['callout','plain','html'] as const).map(format=>chatMarkdown(chat,paper,format,false))]});}
-        for(const paper of this.state.papers){const source=paper.abstractSource;if(source&&paper.abstract)candidates.push({path:source.path,body:`# 공개 초록\n\n논문: [[${paper.notePath}]]\n\n${researchMarkdown(`## 공개 초록\n\n${paper.abstract}\n\n출처: [${source.provider}](<${source.url.replace(/[<>]/g,'')}>)\n\n논문 일치 확인: ${source.matchedBy}`)}`});}
-        for(const candidate of candidates){signal.throwIfAborted();const oldGenerated=candidate.body.replace(/<\/?[a-z][^>]*>/gi,'');
+        const stripLegacyTags=(text:string)=>text.replace(/<\/?[a-z][^>]*>/gi,'');
+        for(const paper of this.state.papers){
+            const source=paper.abstractSource;
+            if(!source||!paper.abstract)continue;
+            const body=`# 공개 초록\n\n논문: [[${paper.notePath}]]\n\n${researchMarkdown(publicAbstractMarkdown(paper.abstract,source))}`;
+            const withoutLink=stripLegacyTags(body);
+            // The earliest generated abstract notes had this suffix after the match method.
+            candidates.push({path:source.path,body,legacy:withoutLink===body?[]:[withoutLink+' · AI 생성 초록 아님']});
+        }
+        for(const candidate of candidates){signal.throwIfAborted();const oldGenerated=stripLegacyTags(candidate.body);
             const oldImages=withoutAnswerImageEmbeds(candidate.body);
             if(oldGenerated===candidate.body&&oldImages===candidate.body&&!candidate.legacy?.some(body=>body!==candidate.body))continue;
             const file=this.app.vault.getAbstractFileByPath(candidate.path);if(!(file instanceof TFile))continue;const old=await this.app.vault.read(file);
@@ -1611,7 +1623,7 @@ export default class PaperLoom extends Plugin {
         const previous=this.note(p),candidate=found.paper;
         if(!p.doi)p.doi=candidate.doi;if(!p.arxiv)p.arxiv=candidate.arxiv;if(!p.authors.length)p.authors=candidate.authors;if(!p.year)p.year=candidate.year;
         p.metadataRepairVersion=1;p.publicationUrl=candidate.url;p.metadataSource={url:found.sourceUrl,provider:candidate.source,matchedBy:found.matchedBy,at:new Date().toISOString()};delete p.metadataError;
-        if(!p.abstract&&candidate.abstract){p.abstract=candidate.abstract;const path=await this.artifact(p,'공개 초록',`## 공개 초록\n\n${candidate.abstract}\n\n출처: [${candidate.source}](<${found.sourceUrl.replace(/[<>]/g,'')}>)\n\n논문 일치 확인: ${found.matchedBy}`,signal,false);p.abstractSource={...p.metadataSource,path};}
+        if(!p.abstract&&candidate.abstract){p.abstract=candidate.abstract;const path=await this.artifact(p,'공개 초록',publicAbstractMarkdown(candidate.abstract,p.metadataSource),signal,false);p.abstractSource={...p.metadataSource,path};}
         p.refs=[...new Set([...p.refs,...candidate.refs])];
         p.researchKeywords=[...new Set([...(p.researchKeywords||[]),...(candidate.researchKeywords||[])])];
         p.topics=[...new Set([...(p.topics||[]),...(candidate.topics||[])])];
@@ -1628,9 +1640,11 @@ export default class PaperLoom extends Plugin {
         if(p.pdfPath&&!p.pdfIndex)await this.buildIndex(p,signal);
         this.status=`공개 초록 확인 중 · ${p.title}`;this.refreshStatus();
         const found=await findPublishedAbstract(p,signal);signal.throwIfAborted();
-        if(!found){this.status='같은 논문으로 확인되는 공개 초록을 찾지 못했습니다. 원문·저장된 요약을 사용하며 초록을 추정하지 않습니다.';return false;}
-        const previous=this.note(p),path=await this.artifact(p,'공개 초록',`## 공개 초록\n\n${found.paper.abstract}\n\n출처: [${found.paper.source}](<${found.sourceUrl.replace(/[<>]/g,'')}>)\n\n논문 일치 확인: ${found.matchedBy}`,signal,false);
-        p.abstract=found.paper.abstract;p.abstractSource={url:found.sourceUrl,provider:found.paper.source,matchedBy:found.matchedBy,at:new Date().toISOString(),path};
+        const abstract=found?.paper.abstract;
+        if(!found||!abstract?.trim()){this.status='같은 논문으로 확인되는 공개 초록을 찾지 못했습니다. 원문·저장된 요약을 사용하며 초록을 추정하지 않습니다.';return false;}
+        const source={url:found.sourceUrl,provider:found.paper.source,matchedBy:found.matchedBy,at:new Date().toISOString()};
+        const previous=this.note(p),path=await this.artifact(p,'공개 초록',publicAbstractMarkdown(abstract,source),signal,false);
+        p.abstract=abstract;p.abstractSource={...source,path};
         if(!p.doi)p.doi=found.paper.doi;if(!p.arxiv)p.arxiv=found.paper.arxiv;if(!p.authors.length)p.authors=found.paper.authors;if(!p.year)p.year=found.paper.year;
         await this.syncMetadataNote(p,previous);
         this.rebuild();await this.save();this.status='원문 식별 정보와 대조한 공개 초록을 출처와 함께 저장했습니다.';return true;
