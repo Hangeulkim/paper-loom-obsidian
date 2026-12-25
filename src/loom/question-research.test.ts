@@ -1,8 +1,9 @@
+import {answerContext} from './chat';
 import {expect,it,vi} from 'vitest';
 import {HttpError,HttpTimeoutError} from './network';
-import {EuropePmcQuestionSearch,questionSearchStatus,questionSearchWarning,searchRequested,webSources} from './question-research';
+import {EuropePmcQuestionSearch,questionSearchStatus,questionSearchWarning,questionScope,foldedSources,searchRequested,webSources} from './question-research';
 
-it('searches by default, distinguishes opt-outs and honors direct requests',()=>{
+it('selects searches by intent, distinguishes opt-outs and honors direct requests',()=>{
     expect(searchRequested('DeepLabCut 설치 어떻게 해?',true)).toBe(true);
     expect(searchRequested('검색하지 말고 이 논문만 설명해',true)).toBe(false);
     expect(searchRequested('이 논문만으로 Figure 3 설명해',true)).toBe(false);
@@ -67,4 +68,20 @@ it('distinguishes outages from rate limits and only folds status when results ar
     expect(questionSearchStatus([outage],true)).toContain('> [!info]- 일부 검색처 응답 없음\n> - '+outage);
     expect(questionSearchStatus([outage],false)).toContain('**검색 상태**\n\n- '+outage);
     expect(questionSearchStatus([],true)).toBe('');
+});
+
+it('uses the smallest scope matching the question',()=>{
+ for(const q of ['논문좀 최대한 자세하게 정리해줄래 한국어로','이 논문의 CA3 실험 목적과 결과','그림 3d에서 왜 두 성분을 비교했어?', 'Translate this paragraph','Figure 1 설명','그 결과 다시 풀어서 설명해줘'])expect(questionScope(q),q).toBe('paper');
+ for(const q of ['pattern completion이 뭐야?','내 논문과 비교해줘','보관함에서 관련 논문 찾아줘','웹 검색 없이 관련 연구 알려줘'])expect(questionScope(q),q).toBe('library');
+ for(const q of ['이 논문 이후 후속 연구가 있어?','최신 연구와 그림 3 결과를 비교해줘','반례도 알려줘','Find recent studies','웹 검색해줘'])expect(questionScope(q),q).toBe('external');
+ expect(questionScope('최신 동향 알려줘',false)).toBe('library');
+ expect(questionScope('그림 1 설명',true,true)).toBe('external');
+ for(const q of ['이 논문만으로 설명해줘','검색 없이 요약','원문만','no web search, summarize this paper'])expect(questionScope(q,true,true),q).toBe('paper');
+});
+it('collapses only source lists and keeps their contents out of future context',()=>{
+ const result='근거 [PDF p.4]'+foldedSources('외부 자료 검색 · test','- [source](<https://example.com>)\n- next');
+ expect(result).toContain('> [!cite]- 외부 자료 검색 · test\n> - [source](<https://example.com>)\n> - next');
+ expect(answerContext(result)).toBe('근거 [PDF p.4]');
+ expect(answerContext('답변'+foldedSources('자동으로 함께 참고한 논문 · 1편','- link'))).toBe('답변');
+ expect(foldedSources('목록','')).toBe('');
 });

@@ -246,6 +246,7 @@ it('keeps available academic and web links in a reply during an optional search 
     });
     const transcript=await readFile(join(root,chat.path!),'utf8');
     expect(transcript).toContain(`[${crossref.title}](<${crossref.url}>) · Crossref`);
+    expect(transcript).toContain('> [!cite]- 외부 자료 검색 · spatial memory');
     expect(transcript).toContain('[Web evidence](<https://example.com/article>)');
     expect(transcript).toContain('> [!info]- 일부 검색처 응답 없음\n> - '+warnings[0]);
     expect(askMock.mock.calls[0][1]).toContain(web.title);
@@ -572,6 +573,21 @@ it('stops a cancelled migration between moves and resumes from its journal',asyn
  const original=plugin.app.fileManager.renameFile.bind(plugin.app.fileManager),controller=new AbortController();plugin.app.fileManager.renameFile=async(file,target)=>{await original(file,target);controller.abort();};
  await expect(plugin.organizeStorage(controller.signal)).rejects.toMatchObject({name:'AbortError'});expect(plugin.state.storageVersion).not.toBe(2);expect(existsSync(join(root,p.notePath))).toBe(true);expect(existsSync(join(root,p.pdfPath!))).toBe(true);
  plugin.app.fileManager.renameFile=original;await plugin.organizeStorage(new AbortController().signal);expect(plugin.state.storageVersion).toBe(2);expect(await readFile(join(root,p.pdfPath!),'utf8')).toBe('original');
+});
+
+it('does not send related sources or run external searches for paper-only requests',async()=>{
+ const current=paper('current'),other=paper('other');
+ other.title='Unrelated vHPC context';other.pdfPath='other.pdf';other.pdfIndex={pages:[{page:1,text:'vHPC forbidden context'}],totalPages:1,truncated:false} as any;
+ await writeFile(join(root,other.pdfPath),'%PDF-1.7 fixture');
+ plugin.state.papers=[current,other];
+ const question='이 논문만 보고 vHPC 실험 결과를 요약해줘';
+ const signal=new AbortController().signal;
+ expect(await plugin.questionResearch(current,'논문 질문',question,signal,plugin.beginAnswerTiming(),10,'vHPC',undefined,true)).toBeUndefined();
+ expect(askMock).not.toHaveBeenCalled();
+ askMock.mockResolvedValue('현재 논문의 실험 결과');
+ const result=await plugin.answer(current,'논문 질문',question,signal);
+ expect(askMock.mock.calls[0][1]).not.toContain('forbidden context');
+ expect(result.turns[1].text).not.toContain('자동으로 함께 참고한 논문');
 });
 
 it('sends relevant indexed evidence and records the actually supplied paper while skipping unrelated papers',async()=>{
