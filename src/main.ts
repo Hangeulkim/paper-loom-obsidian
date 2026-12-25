@@ -1,3 +1,4 @@
+import {previewBody,showPreview} from './loom/answer-preview';
 import {importanceLabels,importanceRank,labelsFromAnalysis,normalizeTags,paperImportance,type PaperImportance} from './loom/paper-labels';
 import {EuropePmcQuestionSearch,questionSearchStatus,questionSearchWarning,searchRequested,webSources,webResultSchema,type QuestionWebSource} from './loom/question-research';
 import {questionAttachmentKind,questionImagePng} from './loom/question-image';
@@ -185,7 +186,7 @@ function publicAbstractMarkdown(abstract:string,source:Pick<NonNullable<Research
     return `## 공개 초록\n\n${abstract}\n\n출처: [${source.provider}](<${url}>)\n\n논문 일치 확인: ${source.matchedBy}`;
 }
 type AnswerReady = (chat:PaperChat)=>void|Promise<void>;
-type AnswerDelivery = {paperId:string;chatId:string;question:string;status:string;phase:'pending'|'figures'|'error';keepReading?:boolean};
+type AnswerDelivery = {preview?:string;paperId:string;chatId:string;question:string;status:string;phase:'pending'|'figures'|'error';keepReading?:boolean};
 async function folders(plugin: PaperLoom, path: string): Promise<void> { const parts = path.split('/'); for (let i = 1; i <= parts.length; i++) {
     const p = parts.slice(0, i).join('/');
     if (!await plugin.app.vault.adapter.exists(p))
@@ -4030,12 +4031,11 @@ ${e instanceof Error?e.message:String(e)}`);}
                     this.revealSavedAnswer(r.id,previousId,target,delivery.keepReading);
                 };
                 await p.answer(r, task, question, s, previousId, selectedImage?.image,selectedImage?.image ? selectedImage : undefined, followUp,online,attachments,text=>{
-                    if(this.delivery!==delivery||this.active?.id!==r.id)return;
+                    if(s.aborted||this.delivery!==delivery||p.pendingAnswer!==delivery)return;
+                    delivery.preview=previewBody(text);
+                    if(this.active?.id!==r.id)return;
                     const live=this.contentEl.querySelector<HTMLElement>('.pl-answer-preview');
-                    if(!live)return;
-                    const follow=live.scrollHeight-live.scrollTop-live.clientHeight<12;
-                    live.textContent=text.split(/(?:^|\n)(?:FIGURE_PANEL|FIGURE_MARKS|PAPER_FIGURES|FOLLOW_UPS):/)[0];
-                    if(follow)live.scrollTop=live.scrollHeight;
+                    if(live)showPreview(live,delivery.preview);
                 },replace,showSaved,trace);
             } catch (error) {
                 if (this.delivery === delivery) { delivery.phase='error'; delivery.status = s.aborted ? '질문 처리가 중단됐습니다.' : '답변을 받지 못했습니다 · '+(error instanceof Error ? error.message : String(error)); }
@@ -4543,7 +4543,7 @@ ${e instanceof Error?e.message:String(e)}`);}
             const previousPaper=p.state.papers.find(paper=>paper.id===sending.paperId);
             if(!pending)wait.createEl('small',{text:previousChat?.title??previousPaper?.title??'새 대화'});
             wait.createDiv({cls:'pl-pending-question',text:sending.question});
-            if(pending)wait.createDiv({cls:'pl-answer-preview'});
+            if(pending)showPreview(wait.createDiv({cls:'pl-answer-preview',attr:{'aria-live':'off'}}),sending.preview??'');
             const actions=wait.createDiv({cls:'pl-control-row'});
             if(!pending&&sending.paperId===r.id)this.button(actions,'질문한 대화 보기',()=>selectChat(sending.chatId));
             else if(!pending&&previousChat)this.button(actions,'질문한 대화 보기',()=>p.openConversation(previousChat));

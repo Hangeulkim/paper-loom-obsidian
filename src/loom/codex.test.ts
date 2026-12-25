@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { mkdtemp, writeFile, chmod, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -103,3 +103,78 @@ it('sends the selected model and its reasoning effort to Codex', async () => {
         expect(await askCodex(path,'chosen-model','I','Q',new AbortController().signal,undefined,undefined,undefined,'high')).toBe('ok');
     });
 });
+it('limits answer generation to ten minutes and keeps login and search deadlines separate',async()=>{
+ await fixture(login+"setInterval(()=>{},1000);",async path=>{
+  const timers=vi.spyOn(globalThis,'setTimeout');
+  try{
+   for(const search of [false,true]){
+    const controller=new AbortController();
+    const result=askCodex(path,'','I','Q',controller.signal,undefined,undefined,undefined,undefined,search);
+    const expected=search?300_000:600_000;
+    try{
+     await vi.waitFor(()=>expect(timers.mock.calls.some(([,delay])=>delay===expected)).toBe(true),{timeout:3000});
+     expect(timers.mock.calls.some(([,delay])=>delay===15_000)).toBe(true);
+     const callback=timers.mock.calls.find(([,delay])=>delay===expected)![0];
+     if(typeof callback==='function')callback();
+     await expect(result).rejects.toMatchObject({name:'TimeoutError'});
+    }finally{controller.abort();await result.catch(()=>{});}
+   }
+  }finally{timers.mockRestore();}
+ });
+});
+
+function appServer(mode:string){
+ return login+String.raw`
+ if(!args.includes('app-server')){
+   if(mode==='old'){
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'legacy'}}));
+    console.log(JSON.stringify({type:'turn.completed'}));
+   }
+   process.exit(0);
+ }
+ const send=data=>console.log(JSON.stringify(data));
+ const event=(method,data)=>send({method,params:{threadId:'thread',turnId:'turn',...data}});
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,params}=JSON.parse(line);
+  if(id===1)send({id,result:{}});
+  if(id===2)send(mode==='old'?{id,result:{}}:{id,error:{message:'isolated dynamic tools require explicit baseInstructions and developerInstructions'}});
+  if(id===3){
+   if(!params.ephemeral||!params.isolatedDynamicTools||params.dynamicTools.length||params.environments.length)process.exit(2);
+   send({id,result:{thread:{id:'thread',ephemeral:true},modelProvider:'openai',sandbox:{type:'readOnly',networkAccess:false},instructionSources:[]}});
+  }
+  if(id!==4)return;
+  if(params.input[0].text!=='question')process.exit(3);
+  event('turn/started',{turn:{id:'turn'}});
+  event('item/started',{item:{type:'agentMessage',id:'a'}});
+  event('item/agentMessage/delta',{itemId:'a',delta:'첫'});
+  if(mode==='abort')return;
+  if(mode==='disconnect')return process.exit(0);
+  if(mode==='tool')event('item/started',{item:{type:'commandExecution'}});
+  event('thread/tokenUsage/updated',{tokenUsage:{last:{inputTokens:10,outputTokens:2,cachedInputTokens:4}}});
+  event('item/completed',{item:{type:'agentMessage',id:'a',text:'첫 답변'}});
+  event('turn/completed',{turn:{id:'turn',status:'completed'}});
+ });
+ `.replace(/^/,'const mode='+JSON.stringify(mode)+';\n');
+}
+
+it('previews a partial message and accepts only a completed isolated turn with usage',async()=>{
+ await fixture(appServer('ok'),async path=>{
+  const shown:string[]=[];
+  let usage:unknown;
+  const answer=await askCodex(path,'test','instructions','question',new AbortController().signal,undefined,undefined,async u=>{usage=u;},'medium',false,undefined,t=>shown.push(t));
+  expect(shown).toEqual(['첫','첫 답변']);
+  expect(answer).toBe('첫 답변');
+  expect(usage).toMatchObject({input:10,output:2,cached:4});
+ });
+});
+for(const mode of ['old','abort','disconnect','tool']){
+ it('handles streaming '+mode+' without resubmitting a sent question',async()=>{
+  await fixture(appServer(mode),async path=>{
+   const controller=new AbortController();
+   const answer=askCodex(path,'test','instructions','question',controller.signal,undefined,undefined,undefined,undefined,false,undefined,()=>{if(mode==='abort')controller.abort();});
+   if(mode==='old')await expect(answer).resolves.toBe('legacy');
+   else if(mode==='abort')await expect(answer).rejects.toMatchObject({name:'AbortError'});
+   else await expect(answer).rejects.toThrow('실시간 연결');
+  });
+ });
+}

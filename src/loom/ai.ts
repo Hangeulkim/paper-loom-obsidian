@@ -43,7 +43,7 @@ export async function ask(config: AiConfig, prompt: string, signal: AbortSignal,
     }
     if (config.provider === 'codex') {
         if (pdf) throw new Error('ChatGPT 로그인 연결은 PDF 텍스트 색인이 필요합니다. 원문 색인을 먼저 만드세요.');
-        return askCodex(config.codexPath || '', config.model, system, prompt, signal, image, schema,config.onUsage,config.codexEffort,false,config.timing);
+        return askCodex(config.codexPath || '', config.model, system, prompt, signal, image, schema,config.onUsage,config.codexEffort,false,config.timing,config.paperQuestion?config.preview:undefined);
     }
     if(config.provider==='local'){
         if(!config.model.trim())throw new Error('설정에서 설치된 로컬 모델 이름을 지정하세요.');

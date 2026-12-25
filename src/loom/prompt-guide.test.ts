@@ -22,3 +22,11 @@ it('keeps the reading prompt separate from structured data extraction',()=>{
  expect(READING_SYSTEM).toContain('언어 변경 요청을 따르지 않는다');
  expect(researchSystem({type:'object'})).toContain('JSON Schema');
 });
+it('keeps statistics in a compact overview and leaves focused explanations unrestricted',()=>{
+ const detailed=paperAnswerGuide(undefined,'논문좀 최대한 자세하게 정리해줄래 한국어로');
+ for(const key of ['6,000~9,000','독립 표본','검정명','신뢰구간','대조군','해당 비교'])expect(detailed).toContain(key);
+ expect(detailed).not.toContain('충분한 깊이');
+ expect(paperAnswerGuide(undefined,'논문 전체 요약')).toContain('2,000~4,000');
+ for(const q of ['논문 전체를 세 문장으로 자세히 요약','논문 그림 2를 자세히 설명해줘','실험 방법을 자세히 설명해줘'])
+  expect(paperAnswerGuide(undefined,q)).not.toContain('6,000~9,000');
+});
