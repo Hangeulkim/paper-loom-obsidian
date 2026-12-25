@@ -8,6 +8,8 @@ import {defaultQuestionHeight,dragReaderDivider,minimumQuestionHeight,pickerPrev
 import * as nodePath from 'node:path';
 import * as syncFs from 'node:fs/promises';
 import {watch} from 'node:fs';
+import {recoverUpdate,updatePlugin} from './loom/update';
+import {requireApiVersion} from 'obsidian';
 import {remoteChanged,useCli,fetchSnapshot,obsidianPreferenceFiles,readObsidianPreferences,resolveSyncRemote,pushSnapshot,syncSnapshot,syncDefaults,type SyncOptions} from './loom/sync';
 import {applyLibraryBackup,readLibraryBackup} from './loom/sync-restore';
 import {chatSegment} from './loom/partial-answer';
@@ -85,6 +87,7 @@ const libraryOrders = {
 } as const;
 type LibraryOrder = keyof typeof libraryOrders;
 interface Config {
+    automaticUpdates?:boolean;
     libraryOrder?: LibraryOrder;
     sync?:SyncOptions;
     autoTopicChat?: boolean;
@@ -428,7 +431,55 @@ export default class PaperLoom extends Plugin {
             }
         },0);
     }
+    updateStatus='아직 확인하지 않았습니다.';
+    private updateRun?:AbortController;
+    private updateTimer?:ReturnType<typeof setTimeout>;
+    private updatePending=false;
+    private pluginDirectory(){
+        const adapter=this.app.vault.adapter;
+        if(!(adapter instanceof FileSystemAdapter))throw Error('데스크톱 보관함이 필요합니다.');
+        return nodePath.join(adapter.getBasePath(),this.app.vault.configDir,'plugins',this.manifest.id);
+    }
+    scheduleUpdate(delay=30000){
+        if(this.updateTimer)clearTimeout(this.updateTimer);
+        this.updateTimer=undefined;
+        if(this.unloaded||this.updatePending||this.state.config.automaticUpdates===false||
+            !(this.app.vault.adapter instanceof FileSystemAdapter)||!this.manifest.version)return;
+        this.updateTimer=setTimeout(()=>{this.updateTimer=undefined;void this.checkUpdate();},delay);
+    }
+    cancelUpdate(){
+        if(this.updateTimer)clearTimeout(this.updateTimer);
+        this.updateTimer=undefined;this.updateRun?.abort();
+    }
+    async checkUpdate(manual=false){
+        if(this.unloaded||this.updateRun||this.updatePending||(!manual&&this.state.config.automaticUpdates===false))return;
+        if(this.updateTimer)clearTimeout(this.updateTimer);
+        this.updateTimer=undefined;
+        const run=this.updateRun=new AbortController();
+        this.updateStatus='GitHub 정식 릴리스 확인 중…';
+        try{
+            const result=await updatePlugin(this.pluginDirectory(),this.manifest.version,requireApiVersion,run.signal);
+            if(result.status==='latest')this.updateStatus='최신 버전입니다 · '+result.version;
+            else if(result.status==='incompatible')this.updateStatus=result.version+' 설치에는 Obsidian '+result.minimum+' 이상이 필요합니다.';
+            else{
+                this.updatePending=true;
+                this.updateStatus=result.version+' 설치 완료 · 다음에 Obsidian을 열면 적용됩니다.';
+                if(!this.unloaded)new Notice('Paper Loom '+this.updateStatus,10000);
+            }
+        }catch(error){
+            this.updateStatus=run.signal.aborted?'업데이트를 취소했습니다.':'업데이트 실패 · '+(error instanceof Error?error.message:'연결을 확인하세요.');
+            if(manual&&!this.unloaded&&!run.signal.aborted)new Notice(this.updateStatus);
+        }finally{
+            this.updateRun=undefined;
+            this.scheduleUpdate(12*60*60*1000);
+        }
+    }
     async onload() {
+        if(this.manifest.version&&this.app.vault.adapter instanceof FileSystemAdapter&&await recoverUpdate(this.pluginDirectory())){
+            this.updatePending=true;
+            this.updateStatus='중단된 업데이트를 복구했습니다. Obsidian을 다시 시작하세요.';
+            new Notice(this.updateStatus,12000);
+        }
         const d = await this.loadData();
         if (d && d.version === 1)
             this.state = { ...DEFAULT, ...d, config: { ...DEFAULT.config, ...d.config } };
@@ -507,6 +558,7 @@ export default class PaperLoom extends Plugin {
         this.addRibbonIcon('library', 'Paper Loom · 논문 목록', () => void this.open(true));
         this.addCommand({ id: 'open', name: '논문 목록 열기', callback: () => void this.open(true) });
         this.addSettingTab(new LoomSettings(this.app, this));
+        this.app.workspace.onLayoutReady(()=>this.scheduleUpdate());
         this.addCommand({ id: 'readable-pdf-names', name: 'PDF 파일명을 논문 제목으로 정리', callback: () => void this.job(s => this.renamePdfs(s)) });
         this.addCommand({id:'resume-storage',name:'저장 폴더 정리 이어서 실행',callback:()=>void this.job(signal=>this.initializeStorage(signal))});
         this.app.workspace.onLayoutReady(()=>void this.refreshCodexQuota());
@@ -521,7 +573,7 @@ export default class PaperLoom extends Plugin {
         if(this.state.config.autoFindAbstract!==false&&this.state.papers.some(p=>(p.moonlightUrl||p.source==='Moonlight import')&&!p.metadataRepairVersion))await this.repairMoonlightMetadata(signal,true);
         await this.resumeBrowserDownloads(signal);
     }
-    onunload() { this.unloaded=true;this.quotaRequest?.controller.abort();this.resetSync();this.pdfQueue=[];this.controller?.abort(); this.moonlight.close(); this.publisherBrowser.close(); this.app.workspace.detachLeavesOfType(VIEW);this.app.workspace.detachLeavesOfType(READER); }
+    onunload() { this.unloaded=true;this.cancelUpdate();this.quotaRequest?.controller.abort();this.resetSync();this.pdfQueue=[];this.controller?.abort(); this.moonlight.close(); this.publisherBrowser.close(); this.app.workspace.detachLeavesOfType(VIEW);this.app.workspace.detachLeavesOfType(READER); }
     async open(allPapers=false) {
         const workspace=this.app.workspace;
         const candidates=workspace.getLeavesOfType(VIEW);
@@ -4879,6 +4931,22 @@ class LoomSettings extends PluginSettingTab {
         apiSetupLinks(el, this.plugin, () => this.display());
         el.createEl('p', { text: '논문 검색·등록은 AI 키 없이 사용할 수 있습니다. AI 기능은 지정한 제공자에게 논문 내용과 질문을 전송합니다.' });
         const c = this.plugin.state.config;
+        new Setting(el).setName('플러그인 자동 업데이트 · '+this.plugin.manifest.version)
+            .setDesc('GitHub 정식 버전을 시작 30초 후와 이후 12시간마다 확인합니다. 새 버전은 다음 실행 때 적용됩니다.')
+            .addToggle(t=>t.setValue(c.automaticUpdates!==false).onChange(async enabled=>{
+                c.automaticUpdates=enabled;
+                if(enabled)this.plugin.scheduleUpdate(1000);else this.plugin.cancelUpdate();
+                await this.plugin.save();
+            }));
+        const update=new Setting(el).setName('업데이트 상태').setDesc(this.plugin.updateStatus);
+        update.addButton(b=>b.setButtonText('지금 확인 및 설치').onClick(async()=>{
+            b.setDisabled(true);
+            try{
+                const work=this.plugin.checkUpdate(true);
+                update.setDesc(this.plugin.updateStatus);
+                await work;
+            }finally{b.setDisabled(false);update.setDesc(this.plugin.updateStatus);}
+        }));
         const syncBox=el.createEl('details');syncBox.createEl('summary',{text:'자료 동기화 · Git / NAS / Google Drive'});
         syncBox.open=this.syncExpanded;
         syncBox.ontoggle=()=>this.syncExpanded=syncBox.open;

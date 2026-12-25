@@ -1,6 +1,6 @@
 {
   "name": "paper-loom",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Obsidian research workspace for paper discovery, searchable summaries, PDF and conversation imports, and evidence-linked relationships",
   "main": "main.js",
   "scripts": {
@@ -30,6 +30,7 @@
     "vitest": "^4.1.11"
   },
   "dependencies": {
+    "fflate": "0.8.4",
     "pdfjs-dist": "6.3.289"
   }
 }

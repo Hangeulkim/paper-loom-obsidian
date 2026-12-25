@@ -1530,3 +1530,25 @@ it.each(['disconnected','disabled','provider failure'])('keeps imported PDFs and
     expect(askMock).toHaveBeenCalledTimes(condition==='provider failure'?1:0);
     if(condition==='provider failure')expect(plugin.status).toContain('AI 정리 확인');
 });
+
+it('schedules GitHub updates only while automatic updates are enabled and cancels the pending check',async()=>{
+    const {FileSystemAdapter}=await import('obsidian');
+    Object.setPrototypeOf(plugin.app.vault.adapter,FileSystemAdapter.prototype);
+    plugin.manifest.version='0.0.4';
+    vi.useFakeTimers();
+    try{
+        const check=vi.spyOn(plugin,'checkUpdate').mockResolvedValue(undefined);
+        plugin.scheduleUpdate();
+        await vi.advanceTimersByTimeAsync(29999);
+        expect(check).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(check).toHaveBeenCalledOnce();
+        plugin.scheduleUpdate();
+        plugin.cancelUpdate();
+        await vi.advanceTimersByTimeAsync(30000);
+        plugin.state.config.automaticUpdates=false;
+        plugin.scheduleUpdate();
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(check).toHaveBeenCalledOnce();
+    }finally{plugin.cancelUpdate();vi.useRealTimers();}
+});
