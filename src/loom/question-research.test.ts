@@ -1,7 +1,7 @@
 import {answerContext} from './chat';
 import {expect,it,vi} from 'vitest';
 import {HttpError,HttpTimeoutError} from './network';
-import {EuropePmcQuestionSearch,questionSearchStatus,questionSearchWarning,questionScope,foldedSources,searchRequested,webSources} from './question-research';
+import {academicScope,combineResults,byline,EuropePmcQuestionSearch,questionSearchStatus,questionSearchWarning,questionScope,foldedSources,searchRequested,webSources} from './question-research';
 
 it('selects searches by intent, distinguishes opt-outs and honors direct requests',()=>{
     expect(searchRequested('DeepLabCut 설치 어떻게 해?',true)).toBe(true);
@@ -84,4 +84,44 @@ it('collapses only source lists and keeps their contents out of future context',
  expect(answerContext(result)).toBe('근거 [PDF p.4]');
  expect(answerContext('답변'+foldedSources('자동으로 함께 참고한 논문 · 1편','- link'))).toBe('답변');
  expect(foldedSources('목록','')).toBe('');
+});
+
+const record=(doi:string,title:string)=>({id:doi,url:'https://doi.org/'+doi,doi,title,authors:['A. First'],year:2025,abstract:null} as import('./domain').ResearchPaper);
+it('combines catalog and web citations, keeps richer data and excludes the open paper',()=>{
+    const current=record('10.1234/old','Currently open'),a=record('10.1234/a','A sufficiently long paper title with a hyphen');
+    const partial={...a,authors:[],year:0};
+    const rows=webSources([
+        {title:current.title,url:current.url,snippet:'old'},
+        {title:a.title+'!',url:'https://example.org/alternate',snippet:'short'},
+        {title:'Other',url:'https://example.org/1',doi:'https://doi.org/10.1234/B',firstAuthor:'B. Last',year:2024,snippet:'data'},
+        {title:'Other duplicate',url:'https://example.org/2',doi:'10.1234/b'},
+        {title:'Other',url:'https://example.org/1?utm_source=foo'}
+    ],10);
+    const result=combineResults(current,[[partial,current],[{...a,abstract:'long'}]],rows,10);
+    expect(result.papers).toMatchObject([{...a,abstract:'long'}]);
+    expect(partial.authors).toEqual([]);
+    expect(result.web).toHaveLength(1);
+    expect(byline(result.web[0])).toBe('제1저자 B. Last · 2024');
+    expect(byline(result.papers[0])).toBe('제1저자 A. First · 2025');
+});
+it('preserves attributed web evidence when catalogs lack abstracts, without guessing authors',()=>{
+    const a=record('10.1234/a','Study'),current=record('10.1234/old','Old');
+    const rows=webSources([{url:'https://example.com/1',title:'Study',doi:a.doi,snippet:'result'},{url:'https://example.com/2',title:'Study',year:0,firstAuthor:''}],5);
+    const result=combineResults(current,[[a]],rows,5);
+    expect(result.papers).toEqual([]);
+    expect(result.web[0]).toMatchObject({authors:a.authors,year:2025,snippet:'result',url:rows[0].url});
+    expect(byline(result.web[1])).toBe('');
+});
+
+it('separates index terms and publication filters from web search syntax',()=>{
+    expect(academicScope('burst after:2018-12-31','CA3 athorny','')).toEqual({query:'burst',focus:'CA3 athorny',fromYear:2019});
+    expect(academicScope('test','','2021년 이후')).toEqual({query:'test',focus:'test',fromYear:2021});
+});
+
+it('prefers a journal version over a matching preprint, keeping distinct studies',()=>{
+    const a=record('10.1234/a','A sufficiently long paper title with a hyphen');
+    const pre={...a,doi:'10.1101/abc',id:'pre',url:'https://doi.org/10.1101/abc',year:2024,authors:['First A']};
+    const other=record('10.1234/b',a.title);other.authors=['B. Someone'];
+    const current=record('10.1234/old','Current');
+    expect(combineResults(current,[[pre,a,other]],[],10).papers).toEqual([a,other]);
 });

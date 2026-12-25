@@ -1,6 +1,7 @@
+import {canonicalDoi,samePaper,type ResearchPaper} from './domain';
 import {HttpError,HttpTimeoutError} from './network';
 
-export interface QuestionWebSource {title:string;url:string;snippet:string}
+export interface QuestionWebSource {title:string;url:string;snippet:string;authors?:string[];year?:number;doi?:string}
 
 export class EuropePmcQuestionSearch {
     private resumeAt=0;
@@ -83,7 +84,90 @@ export function webSources(rows:unknown,limit:number):QuestionWebSource[]{
         if(url.protocol!=='https:'||url.username||url.password||seen.has(url.href))return [];
         seen.add(url.href);
         const title=row.title.replace(/[\r\n\[\]]/g,' ').trim().slice(0,250)||url.hostname;
-        return [{title,url:url.href,snippet:typeof (row.snippet??row.description)==='string'?(row.snippet??row.description).trim().slice(0,1500):''}];
+        const author=typeof row.firstAuthor==='string'?row.firstAuthor.trim().replace(/[\r\n\[\]]/g,' ').slice(0,120):'';
+        const year=Number(row.year),doi=typeof row.doi==='string'?canonicalDoi(row.doi):'';
+        return [{title,url:url.href,...(author?{authors:[author]}:{}),...(Number.isInteger(year)&&year>=1000&&year<=new Date().getFullYear()+1?{year}:{}),
+            ...(/^10\.\d{4,9}\/[^\s<>]+$/.test(doi)?{doi}:{}),snippet:typeof (row.snippet??row.description)==='string'?(row.snippet??row.description).trim().slice(0,1500):''}];
     }).slice(0,limit);
 }
-export const webResultSchema={type:'object',properties:{results:{type:'array',items:{type:'object',properties:{url:{type:'string'},title:{type:'string'},snippet:{type:'string'}},required:['url','title','snippet'],additionalProperties:false}}},required:['results'],additionalProperties:false};
+export const webResultSchema={type:'object',properties:{results:{type:'array',items:{type:'object',properties:{url:{type:'string'},title:{type:'string'},snippet:{type:'string'},firstAuthor:{type:'string'},year:{type:'integer'},doi:{type:'string'}},required:['url','title','snippet','firstAuthor','year','doi'],additionalProperties:false}}},required:['results'],additionalProperties:false};
+
+type Citation={publicationType?:string;authors?:string[];year?:number;title:string;url:string;doi?:string|null};
+export function byline(p:Citation){
+    const first=p.authors?.find(a=>a.trim())?.replace(/[\r\n\[\]]/g,' ').trim();
+    return [first?'제1저자 '+first:'',p.year?String(p.year):''].filter(Boolean).join(' · ');
+}
+function key(url:string){
+    try{
+        const u=new URL(url);
+        u.hash='';
+        for(const k of [...u.searchParams.keys()])if(/^(utm_|fbclid$|gclid$)/i.test(k))u.searchParams.delete(k);
+        return u.href.replace(/\/$/,'');
+    }catch{return '';}
+}
+function matches(a:Citation,b:Citation){
+    const doi=(p:Citation)=>canonicalDoi(p.doi||(/^https?:\/\/(?:dx\.)?doi.org\//i.test(p.url)?key(p.url):''));
+    const x=doi(a),y=doi(b);
+    if(x&&y&&x===y)return true;
+    if(key(a.url)&&key(a.url)===key(b.url))return true;
+    const norm=(v:string)=>v.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+    const t=norm(a.title);
+    if(x&&y&&x!==y){
+        const preprint=(p:Citation)=>p.publicationType==='posted-content'||/^10\.(1101|21203)\//.test(doi(p));
+        if(preprint(a)===preprint(b))return false;
+        const names=(p:Citation)=>(p.authors?.[0]||'').toLowerCase().split(/[^\p{L}]+/u).filter(n=>n.length>=3);
+        if(!names(a).some(n=>names(b).includes(n)))return false;
+    }
+    return t.length>=30&&t===norm(b.title)&&(!a.year||!b.year||Math.abs(a.year-b.year)<=2);
+}
+export function combineResults(current:ResearchPaper,lists:ResearchPaper[][],rows:QuestionWebSource[],limit:number){
+    const papers:(ResearchPaper & {webExcerpt?:string})[]=[],web:QuestionWebSource[]=[];
+    for(let i=0;i<Math.max(0,...lists.map(l=>l.length));i++){
+        for(const list of lists){
+            const item=list[i];
+            if(!item||samePaper(current,item)||matches(current,item))continue;
+            const prior=papers.find(v=>samePaper(v,item)||matches(v,item));
+            if(!prior){papers.push({...item});continue;}
+            if((prior.publicationType==='posted-content'||prior.doi?.startsWith('10.1101/'))&&item.publicationType!=='posted-content'&&!item.doi?.startsWith('10.1101/')){
+                papers[papers.indexOf(prior)]={...item};
+                continue;
+            }
+            prior.year ||= item.year;
+            if(!prior.authors.some(Boolean))prior.authors=item.authors;
+            prior.abstract ||= item.abstract;
+        }
+    }
+    for(const row of rows){
+        if(matches(current,row))continue;
+        const paper=papers.find(v=>matches(v,row));
+        if(paper){
+            paper.year ||= row.year||0;
+            if(!paper.authors.some(Boolean))paper.authors=row.authors||[];
+            if(paper.abstract&&row.snippet&&!paper.abstract.includes(row.snippet))paper.webExcerpt ||= '웹 발췌 ('+row.url+') '+row.snippet;
+            if(paper.abstract||!row.snippet)continue;
+            // Keep the web evidence under its own URL when the catalog only has a title.
+            papers.splice(papers.indexOf(paper),1);
+            web.push({...row,authors:paper.authors,year:paper.year});
+        }else{
+            const prior=web.find(v=>matches(v,row));
+            if(!prior){web.push({...row});continue;}
+            prior.year ||= row.year;
+            prior.authors ||= row.authors;
+            if(!prior.snippet)prior.snippet=row.snippet;
+        }
+    }
+    const selected=papers.slice(0,limit);
+    for(const row of rows){
+        const hit=papers.find(v=>matches(v,row));
+        if(hit&&!selected.includes(hit)&&!web.some(v=>matches(v,row)))web.push({...row,authors:hit.authors,year:hit.year});
+    }
+    return {papers:selected,web};
+}
+
+export function academicScope(query:string,terms:string,question:string){
+    const date=query.match(/\bafter:(\d{4})(-\d\d-\d\d)?/i);
+    const fromYear=(date?Number(date[1])+(date[2]==='-12-31'?1:0):0)||Number(question.match(/((?:19|20)\d{2})\s*년?\s*(?:이후|부터)/)?.[1])||0;
+    const cleaned=query.replace(/\bafter:\d{4}(?:-\d\d-\d\d)?/ig,'').trim()||query;
+    const focus=terms.match(/[\p{L}\p{N}][\p{L}\p{N}-]*/gu)?.slice(0,3).join(' ');
+    return {query:cleaned,focus:focus||cleaned,fromYear};
+}

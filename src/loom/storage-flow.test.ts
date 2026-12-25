@@ -250,6 +250,8 @@ it('keeps available academic and web links in a reply during an optional search 
     expect(transcript).toContain('[Web evidence](<https://example.com/article>)');
     expect(transcript).toContain('> [!info]- 일부 검색처 응답 없음\n> - '+warnings[0]);
     expect(askMock.mock.calls[0][1]).toContain(web.title);
+    expect(askMock.mock.calls[0][1]).toContain('제1저자 Kim · 2025');
+    expect(transcript).toContain('Crossref · 제1저자 Kim · 2025');
 });
 it('does not persist a billed response arriving after cancellation',async()=>{
     const controller=new AbortController(),p=await plugin.add(paper('a'),'memory',false,controller.signal);
