@@ -8,7 +8,7 @@ import type {AnswerPhase,AnswerTiming} from './answer-timing';
 export class FigureLocationError extends Error {
     constructor(message:string, readonly reason:'missing'|'ambiguous') { super(message); }
 }
-export async function numberedFigure(data:ArrayBuffer,index:PdfIndex|number,request:FigureRequest,signal:AbortSignal,resourceBase='',cropOnly=false,timing?:AnswerTiming){
+export async function numberedFigure(data:ArrayBuffer,index:PdfIndex|number,request:FigureRequest,signal:AbortSignal,resourceBase='',cropOnly=false,timing?:AnswerTiming,scale=4){
     const measure=<T>(phase:AnswerPhase,work:()=>Promise<T>)=>timing?timing.measure(phase,signal,work):work();
     signal.throwIfAborted();
     const candidates=typeof index==='number'?[index]:index.pages.filter(page=>figureMention(page.text,request)).map(page=>page.page);
@@ -53,7 +53,7 @@ export async function numberedFigure(data:ArrayBuffer,index:PdfIndex|number,requ
             const rect=crop||{x:0,y:0,width:1,height:1};
             const figure={page:page.pageNumber,caption,text:items.map(item=>item.str).join(' '),label:request.label,panel:request.panel,rects:[rect]};
             if(cropOnly&&!crop)return {...figure,image:undefined};
-            const viewport=page.getViewport({scale:4});
+            const viewport=page.getViewport({scale});
             const left=Math.floor(rect.x*viewport.width),top=Math.floor(rect.y*viewport.height);
             canvas.width=Math.ceil((rect.x+rect.width)*viewport.width)-left;
             canvas.height=Math.ceil((rect.y+rect.height)*viewport.height)-top;

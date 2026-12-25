@@ -24,9 +24,17 @@ it('keeps the reading prompt separate from structured data extraction',()=>{
 });
 it('keeps statistics in a compact overview and leaves focused explanations unrestricted',()=>{
  const detailed=paperAnswerGuide(undefined,'논문좀 최대한 자세하게 정리해줄래 한국어로');
- for(const key of ['6,000~9,000','독립 표본','검정명','신뢰구간','대조군','해당 비교'])expect(detailed).toContain(key);
+ for(const key of ['6,000~9,000','독립 표본','실제 크기','유의했는지','대조군','해당 비교'])expect(detailed).toContain(key);
  expect(detailed).not.toContain('충분한 깊이');
  expect(paperAnswerGuide(undefined,'논문 전체 요약')).toContain('2,000~4,000');
  for(const q of ['논문 전체를 세 문장으로 자세히 요약','논문 그림 2를 자세히 설명해줘','실험 방법을 자세히 설명해줘'])
   expect(paperAnswerGuide(undefined,q)).not.toContain('6,000~9,000');
+});
+
+it('explains the comparison before giving numbers and reserves test details for explicit requests',()=>{
+ const detailed=paperAnswerGuide(undefined,'논문좀 최대한 자세하게 정리해줄래 한국어로');
+ for(const key of ['왜 이 실험','각 모형','대조실험','확인하지 못했다','독립 표본 단위','잔류 효과','눈가림','검출 기준','유의했는지','별도로 요구하지 않는 한 쓰지 마세요'])expect(detailed).toContain(key);
+ for(const key of ['최대 7개','검정 1~2개만','요청한 검정명'])expect(detailed).not.toContain(key);
+ expect(paperAnswerGuide(undefined,'그림 2의 P값이랑 검정명 알려줘')).toContain('요청한 검정명');
+ expect(paperAnswerGuide(undefined,'그림 3에서 왜 이걸 비교해?')).toContain('각 모형');
 });

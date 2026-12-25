@@ -13,7 +13,7 @@ export function streamCodex(binary:string,cwd:string,env:NodeJS.ProcessEnv,model
   const child=spawn(binary,args,{cwd,env,windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
   let submitted=false,finished=false,thread='',turn='',pending='',answer='',draft='',itemId='',bytes=0;
   let usage:TokenUsage|null=null;
-  let last=-Infinity;
+
   let closed=false;
   const finish=(error?:Error,result?:Result)=>{
    if(finished)return;
@@ -79,7 +79,7 @@ export function streamCodex(binary:string,cwd:string,env:NodeJS.ProcessEnv,model
    if(method==='item/agentMessage/delta'&&itemId&&p.itemId===itemId&&typeof p.delta==='string'){
     if(!draft)timing?.mark('codex-first-message');
     draft+=p.delta;
-    if(Date.now()-last>=100){last=Date.now();preview(draft);}
+    preview(draft);
    }
    if(method==='turn/completed'&&p.turn.id===turn){
     if(p.turn.status!=='completed'||!answer.trim())return fail();
