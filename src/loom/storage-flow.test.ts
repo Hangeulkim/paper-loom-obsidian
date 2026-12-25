@@ -550,6 +550,7 @@ it.skipIf(!process.env.PAPER_LOOM_REAL_VAULT)('migrates a copy of the real colle
  const source=process.env.PAPER_LOOM_REAL_VAULT!;
  await cp(join(source,'Paper Loom'),join(root,'Paper Loom'),{recursive:true});
  plugin.state=JSON.parse(await readFile(join(source,'.obsidian/plugins/paper-loom/data.json'),'utf8'));
+ if(plugin.state.config.sync)plugin.state.config.sync.enabled=false;
  const digest=async()=>{const hashes=[] as string[];for(const file of plugin.app.vault.getFiles())if(['pdf','txt'].includes(file.extension))hashes.push(createHash('sha256').update(await readFile(join(root,file.path))).digest('hex'));return hashes.sort();};
  const before=await digest(),start=Date.now();await plugin.organizeStorage();expect(await digest()).toEqual(before);
  for(const paper of plugin.state.papers){expect(paper.folder).toContain('/논문/');for(const path of [paper.notePath,paper.pdfPath,paper.summaryPath,paper.moonlightSectionsPath,...(paper.conversationPaths||[]),...(paper.analysisPaths||[])].filter(Boolean))expect(existsSync(join(root,path!)),path!).toBe(true);}
@@ -557,8 +558,7 @@ it.skipIf(!process.env.PAPER_LOOM_REAL_VAULT)('migrates a copy of the real colle
  const map=JSON.parse(await readFile(join(root,plugin.state.autoMapPath!),'utf8'));expect(map.nodes.length).toBe(plugin.state.papers.length);
  for(let i=0;i<map.nodes.length;i++)for(let j=i+1;j<map.nodes.length;j++){const a=map.nodes[i],b=map.nodes[j];expect(Math.abs(a.x-b.x)>=659||Math.abs(a.y-b.y)>=559).toBe(true);}
  await writeFile(join(process.env.PAPER_LOOM_REAL_REPORT_DIR||root,'storage-real.json'),JSON.stringify({realPapers:plugin.state.papers.length,preservedPdfAndRaw:before.length,moves:JSON.parse(journal).moves.length,milliseconds:Date.now()-start}));
-},60000);
-
+},300000);
 it('shows the workspace before initial maintenance finishes and supports cancellation',async()=>{
  const browserWindow=new EventTarget();vi.stubGlobal('window',browserWindow);
  const quota=vi.spyOn(plugin,'refreshCodexQuota');

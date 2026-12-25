@@ -1,3 +1,4 @@
+import {publish} from './publish';
 import * as fs from 'node:fs/promises';
 import {join,dirname,relative,isAbsolute,resolve,sep} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -17,7 +18,7 @@ function apiRequest(url:string,signal:AbortSignal,options:{headers:Record<string
  });
 }
 
-export interface SyncOptions {mode:'github'|'gitlab'|'folder'; target:string; host:string; seconds:number; enabled:boolean; createIfMissing:boolean; visibility:'private'|'public';includeSettings?:boolean}
+export interface SyncOptions {mode:'github'|'gitlab'|'folder'; target:string; host:string; seconds:number; enabled:boolean; createIfMissing:boolean; visibility:'private'|'public';includeSettings?:boolean; githubCliOwner?:string}
 export const syncDefaults:SyncOptions={mode:'folder',target:'',host:'https://gitlab.com',seconds:5,enabled:false,createIfMissing:false,visibility:'private'};
 export const obsidianPreferenceFiles=new Set([
  'app.json','appearance.json','hotkeys.json','core-plugins.json','community-plugins.json','graph.json','types.json',
@@ -45,7 +46,18 @@ async function atomic(path:string,write:(tmp:string)=>Promise<unknown>){
  await fs.mkdir(dirname(path),{recursive:true});const tmp=path+'.'+randomUUID()+'.tmp';
  try{await write(tmp);await fs.rename(tmp,path);}finally{await fs.rm(tmp,{force:true});}
 }
+export function useCli(o:SyncOptions){
+ return o.mode==='github' && o.visibility==='private' && !o.createIfMissing && !!o.githubCliOwner && /^[a-z0-9-]+$/i.test(o.githubCliOwner);
+}
 export async function resolveSyncRemote(o:SyncOptions,token:string,signal:AbortSignal,request=apiRequest){
+ if(!token && useCli(o)){
+  if(!/^[a-z0-9_-][a-z0-9_.-]*$/i.test(o.target))throw new Error('저장소 이름을 확인하세요.');
+  const name=o.githubCliOwner+'/'+o.target;
+  const result=await exec('gh',['api','--hostname','github.com','repos/'+name],{signal,timeout:30000,windowsHide:true});
+  const repo=JSON.parse(result.stdout);
+  if(repo.full_name!==name||repo.private!==true||!repo.permissions?.push)throw new Error('비공개 저장소와 쓰기 권한을 확인하세요.');
+  return {url:'https://github.com/'+name+'.git',login:o.githubCliOwner!};
+ }
  if(!token.trim())throw new Error('동기화용 접근 토큰을 등록하세요.');
  const github=o.mode==='github',name=o.target.trim();
  if(!/^[\w.-]+$/.test(name)||name==='.'||name==='..')throw new Error('개인 계정에 만들 저장소 이름을 입력하세요.');
@@ -114,6 +126,7 @@ export async function syncSnapshot(source:string,dest:string,library:string,stat
  }
  await jsonFile('index/library.json',metadata);
  if(settings)await jsonFile('index/settings.json',settings);
+ else if(previous['index/settings.json'])next['index/settings.json']=previous['index/settings.json'];
  for(const key of Object.keys(previous))if(!next[key]){
   signal.throwIfAborted();const path=resolve(dest,key);
   if(!inside(dest,path)||!(/^(files|index)\//.test(key)))throw new Error(message);
@@ -125,14 +138,12 @@ export async function syncSnapshot(source:string,dest:string,library:string,stat
 function snapshotGit(dir:string,url:string,login:string,token:string,signal:AbortSignal,timeout=180000){
  const auth='Basic '+Buffer.from(login+':'+token).toString('base64');
  const env={...process.env,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'2',GIT_CONFIG_KEY_0:'http.'+url+'.extraHeader',GIT_CONFIG_VALUE_0:'Authorization: '+auth,GIT_CONFIG_KEY_1:'http.followRedirects',GIT_CONFIG_VALUE_1:'false'};
- return (...args:string[])=>exec('git',['-C',dir,...args],{env,signal,timeout});
+ const environment=token?env:{...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never'};
+ return (...args:string[])=>exec('git',['-C',dir,'-c','core.longpaths=true','-c','core.autocrlf=false','-c','http.followRedirects=false',...args],{env:environment,signal,timeout,maxBuffer:32*1024*1024,windowsHide:true});
 }
 export async function pushSnapshot(dir:string,url:string,login:string,token:string,signal:AbortSignal){
  const git=snapshotGit(dir,url,login,token,signal);
- await git('init','-q');await git('add','-A','--','index','.paper-loom-sync.json');
- if(await exists(join(dir,'files')))await git('add','-A','--','files');
- if((await git('diff','--cached','--name-only')).stdout.trim())await git('-c','user.name=Paper Loom','-c','user.email=paper-loom@localhost','commit','-qm','Sync Paper Loom changes');
- await git('push',url,'HEAD:refs/heads/paper-loom');
+ await git('init','-q');await publish(dir,url,git,signal);
 }
 export async function fetchSnapshot(dir:string,url:string,login:string,token:string,signal:AbortSignal){
  const git=snapshotGit(dir,url,login,token,signal,900000);

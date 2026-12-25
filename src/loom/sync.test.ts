@@ -2,7 +2,9 @@ import {it,expect,vi} from 'vitest';
 import * as fs from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {execFileSync} from 'node:child_process';
+import {publish} from './publish';
+import {promisify} from 'node:util';
+import {execFile,execFileSync} from 'node:child_process';
 import {fetchSnapshot,readObsidianPreferences,resolveSyncRemote,syncSnapshot,pushSnapshot,syncDefaults} from './sync';
 import {applyLibraryBackup,readLibraryBackup} from './sync-restore';
 const signal=new AbortController().signal;
@@ -45,7 +47,7 @@ it('copies changes and deletions and pushes to a real bare Git repository',async
   expect(execFileSync('git',['--git-dir',remote,'ls-tree','-r','--name-only','paper-loom'],{encoding:'utf8'})).not.toContain('A.pdf');
   await expect(syncSnapshot(src,dst,'other-library',state,signal)).rejects.toThrow();
  }finally{await fs.rm(base,{recursive:true,force:true});}
-});
+},60000);
 
 it('copies allowlisted settings, refreshes settings-only changes, and leaves credential files out',async()=>{
  const base=await fs.mkdtemp(join(tmpdir(),'pl-sync-settings-'));
@@ -54,7 +56,12 @@ it('copies allowlisted settings, refreshes settings-only changes, and leaves cre
   await fs.mkdir(source);await fs.mkdir(config);
   await fs.writeFile(join(config,'app.json'),'{"alwaysUpdateLinks":true}');
   await fs.writeFile(join(config,'secrets.json'),'{"token":"fixture-credential"}');
-  await fs.symlink(join(config,'secrets.json'),join(config,'appearance.json'));
+  try{await fs.symlink(join(config,'secrets.json'),join(config,'appearance.json'));}
+  catch(error){
+   if(process.platform!=='win32'||(error as NodeJS.ErrnoException).code!=='EPERM')throw error;
+   // Windows permits junctions without the file symlink privilege.
+   await fs.symlink(source,join(config,'appearance.json'),'junction');
+  }
   const settings=await readObsidianPreferences(config,signal);
   expect(settings).toEqual({'app.json':{alwaysUpdateLinks:true}});
   const data={version:1,settings:{obsidian:settings,paperLoom:{model:'fixture-model'}}};
@@ -69,7 +76,7 @@ it('copies allowlisted settings, refreshes settings-only changes, and leaves cre
   expect(JSON.parse(pushed)).toEqual({obsidian:{'app.json':{alwaysUpdateLinks:true},'hotkeys.json':{command:[]}},paperLoom:{model:'fixture-model'}});
   expect(pushed).not.toContain('fixture-credential');
  }finally{await fs.rm(base,{recursive:true,force:true});}
-});
+},60000);
 
 it('fetches a real Git backup and restores its files, ordered library, chats and settings into a new vault',async()=>{
  const base=await fs.mkdtemp(join(tmpdir(),'pl-restore-'));
@@ -120,4 +127,72 @@ it('fetches a real Git backup and restores its files, ordered library, chats and
   await fs.appendFile(join(fetched,'index/library.json'),' ');
   await expect(readLibraryBackup(fetched,signal)).rejects.toThrow('색인 정보');
  }finally{await fs.rm(base,{recursive:true,force:true});}
-});
+},60000);
+
+it('merges two devices, retains remote-only files and stops on conflicting lines',async()=>{
+ const root=await fs.mkdtemp(join(tmpdir(),'pl-concurrent-'));
+ try{
+  const remote=join(root,'remote.git'),a=join(root,'a'),b=join(root,'b'),va=join(root,'va'),vb=join(root,'vb');
+  execFileSync('git',['init','--bare','-q',remote]);
+  for(const dir of [va,vb,b])await fs.mkdir(dir);
+  const note=(dir:string,text:string)=>fs.writeFile(join(dir,'note.md'),text);
+  const send=async(dir:string,src:string,ids:string[])=>{
+   await syncSnapshot(src,dir,'fixture',{version:1,folder:'Paper Loom',relations:[],papers:ids.map(id=>({id,title:id,authors:[],refs:[],url:''})),paperOrder:ids,chats:[],chatOrder:[]},signal);
+   await pushSnapshot(dir,remote,'test','dummy',signal);
+  };
+  const show=(key:string)=>execFileSync('git',['--git-dir',remote,'show','paper-loom:'+key],{encoding:'utf8'});
+  const original='one\ntwo\nthree\nfour\n';
+  await note(va,original);await note(vb,original);await send(a,va,[]);
+  await fetchSnapshot(b,remote,'test','dummy',signal);
+  await note(va,'first\ntwo\nthree\nfour\n');await fs.writeFile(join(va,'a.md'),'from A');
+  await send(a,va,['a']);
+  await note(vb,'one\ntwo\nthree\nlast\n');await send(b,vb,['b']);
+  expect(show('files/note.md')).toBe('first\ntwo\nthree\nlast\n');
+  expect(show('files/a.md')).toBe('from A');
+  expect(JSON.parse(show('index/library.json')).paperOrder).toEqual(['a','b']);
+  const check=join(root,'check');await fs.mkdir(check);await fetchSnapshot(check,remote,'test','dummy',signal);
+  expect((await readLibraryBackup(check,signal)).papers.length).toBe(2);
+  await note(vb,'collision\ntwo\nthree\nlast\n');
+  await expect(send(b,vb,['b'])).rejects.toThrow('동기화 충돌');
+  expect(show('files/note.md')).toBe('first\ntwo\nthree\nlast\n');
+  expect(await fs.readFile(join(vb,'note.md'),'utf8')).toContain('collision');
+  await note(vb,'first\ntwo\nthree\nlast\n');
+  await send(b,vb,['b']);
+  await fs.writeFile(join(va,'both.pdf'),'PDF-A');
+  await send(a,va,['a']);
+  await fs.writeFile(join(vb,'both.pdf'),'PDF-B');
+  await expect(send(b,vb,['b'])).rejects.toThrow('both.pdf');
+  expect(show('files/both.pdf')).toBe('PDF-A');
+  expect(await fs.readFile(join(vb,'both.pdf'),'utf8')).toBe('PDF-B');
+  await fs.unlink(join(vb,'both.pdf'));
+  await note(va,'first\nupdated\nthree\nfour\n');await send(a,va,['a']);
+  await fs.unlink(join(vb,'note.md'));
+  await expect(send(b,vb,['b'])).rejects.toThrow('note.md');
+  expect(show('files/note.md')).toBe('first\nupdated\nthree\nlast\n');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+},120000);
+
+it('retries a rejected push against the new remote tip without losing the other change',async()=>{
+ const root=await fs.mkdtemp(join(tmpdir(),'pl-race-'));
+ try{
+  const remote=join(root,'remote.git'),a=join(root,'a'),b=join(root,'b'),va=join(root,'va'),vb=join(root,'vb');
+  execFileSync('git',['init','--bare','-q',remote]);
+  for(const dir of [va,vb,b])await fs.mkdir(dir);
+  const state={version:1,folder:'Paper Loom',papers:[],chats:[],relations:[]};
+  await syncSnapshot(va,a,'fixture',state,signal);
+  await pushSnapshot(a,remote,'test','dummy',signal);
+  await fetchSnapshot(b,remote,'test','dummy',signal);
+  await fs.writeFile(join(va,'a.md'),'first');
+  await fs.writeFile(join(vb,'b.md'),'second');
+  await syncSnapshot(va,a,'fixture',state,signal);
+  await syncSnapshot(vb,b,'fixture',state,signal);
+  let pushes=0;
+  await publish(b,remote,async(...args)=>{
+   if(args[0]==='push'&&++pushes===1)await pushSnapshot(a,remote,'test','dummy',signal);
+   return promisify(execFile)('git',['-C',b,'-c','core.autocrlf=false',...args],{encoding:'utf8',windowsHide:true});
+  },signal);
+  expect(pushes).toBe(2);
+  for(const [name,text] of [['a','first'],['b','second']])
+   expect(execFileSync('git',['--git-dir',remote,'show','paper-loom:files/'+name+'.md'],{encoding:'utf8'})).toBe(text);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+},60000);

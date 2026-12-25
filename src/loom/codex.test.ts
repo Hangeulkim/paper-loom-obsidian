@@ -68,7 +68,15 @@ it('passes a private schema file to the provider and removes it after completion
     const before=new Set(await readdir(tmpdir()));
     await fixture(login+`
       const fs=require('fs'),p=args[args.indexOf('--output-schema')+1];
-      if(!p||JSON.parse(fs.readFileSync(p,'utf8')).properties.kind.enum[0]!=='unknown'||(fs.statSync(p).mode&0o777)!==0o600)process.exit(7);
+      if(!p||JSON.parse(fs.readFileSync(p,'utf8')).properties.kind.enum[0]!=='unknown')process.exit(7);
+      if(process.platform==='win32'){
+        // Windows reports synthetic POSIX mode bits. Inspect the actual ACL instead.
+        const acl=require('child_process').execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+          "(Get-Acl -LiteralPath $env:PL_SCHEMA).Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }"],
+          {windowsHide:true,env:{...process.env,PL_SCHEMA:p},encoding:'utf8'});
+        const ids=acl.trim().split(/\\s+/);
+        if(!acl.trim()||ids.some(id=>['S-1-1-0','S-1-5-11','S-1-5-32-545'].includes(id)))process.exit(7);
+      }else if((fs.statSync(p).mode&0o777)!==0o600)process.exit(7);
       console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'{"kind":"unknown"}'}}));
       console.log(JSON.stringify({type:'turn.completed'}));`,async path=>{
         expect(await askCodex(path,'','I','Q',new AbortController().signal,undefined,{type:'object',properties:{kind:{type:'string',enum:['unknown']}}})).toBe('{"kind":"unknown"}');

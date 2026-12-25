@@ -8,7 +8,7 @@ import {defaultQuestionHeight,dragReaderDivider,minimumQuestionHeight,pickerPrev
 import * as nodePath from 'node:path';
 import * as syncFs from 'node:fs/promises';
 import {watch} from 'node:fs';
-import {fetchSnapshot,obsidianPreferenceFiles,readObsidianPreferences,resolveSyncRemote,pushSnapshot,syncSnapshot,syncDefaults,type SyncOptions} from './loom/sync';
+import {useCli,fetchSnapshot,obsidianPreferenceFiles,readObsidianPreferences,resolveSyncRemote,pushSnapshot,syncSnapshot,syncDefaults,type SyncOptions} from './loom/sync';
 import {applyLibraryBackup,readLibraryBackup} from './loom/sync-restore';
 import {chatSegment} from './loom/partial-answer';
 import {defineVerifiedTerms} from './loom/term-definitions';
@@ -237,8 +237,8 @@ export default class PaperLoom extends Plugin {
         const run=this.syncRun=new AbortController();this.syncStatus='변경 파일 확인 중…';
         try{
             if(!o.target.trim())throw new Error('저장 위치와 대상을 먼저 입력하세요.');
-            const token=o.mode==='folder'?'':this.app.secretStorage.getSecret(syncSecretId(o))||'';
-            if(o.mode!=='folder'&&!token.trim())throw new Error('동기화용 접근 토큰을 등록하세요.');
+            const token=o.mode==='folder'||useCli(o)?'':this.app.secretStorage.getSecret(syncSecretId(o))||'';
+            if(o.mode!=='folder'&&!useCli(o)&&!token.trim())throw new Error('동기화용 접근 토큰을 등록하세요.');
             if(!(this.app.vault.adapter instanceof FileSystemAdapter))throw new Error('데스크톱 보관함이 필요합니다.');
             const path=nodePath,fs=syncFs;
             const vault=this.app.vault.adapter.getBasePath(),src=path.join(vault,this.root());
@@ -265,11 +265,11 @@ export default class PaperLoom extends Plugin {
                     await fs.writeFile(pushed,revision);
                 }
             }
-            this.syncStatus=new Date().toLocaleTimeString()+' · 변경 '+count+'개 동기화 완료';
+            this.syncStatus=new Date().toLocaleTimeString()+' · 로컬 변경 '+count+'개 확인 · 동기화 완료';
         }catch(e){if(!run.signal.aborted){this.syncStatus='동기화 실패 · '+(e instanceof Error?e.message:String(e));new Notice(this.syncStatus);}}
         finally{this.syncRun=undefined;if(this.syncDirty)this.scheduleSync();}
     }
-    async restoreSyncBackup(includeSettings:boolean){
+    async restoreSyncBackup(includeSettings:boolean,enableAfterRestore=false){
         if(this.syncRun||this.syncRestoring||this.controller){
             new Notice('진행 중인 작업이 끝난 뒤 백업을 복원하세요.');
             return;
@@ -296,13 +296,25 @@ export default class PaperLoom extends Plugin {
                     if(!nodePath.isAbsolute(options.target))throw new Error('백업 대상 폴더의 전체 경로를 입력하세요.');
                     directory=nodePath.join(await syncFs.realpath(options.target),'Paper Loom Backup');
                 }else{
-                    const token=this.app.secretStorage.getSecret(syncSecretId(options))||'';
+                    const token=useCli(options)?'':this.app.secretStorage.getSecret(syncSecretId(options))||'';
                     const remote=await resolveSyncRemote({...options,createIfMissing:false},token,signal);
                     scratch=await syncFs.mkdtemp(nodePath.join(pluginDir,'restore-download-'));
                     await fetchSnapshot(scratch,remote.url,remote.login,token,signal);
                     directory=scratch;
                 }
                 const backup=await readLibraryBackup(directory,signal);
+                if(scratch){
+                    const key=createHash('sha256').update(JSON.stringify([options.mode,options.target,options.host,options.visibility])).digest('hex');
+                    const cache=nodePath.join(pluginDir,'sync-cache',key);
+                    await syncFs.mkdir(cache,{recursive:true});
+                    const marker=nodePath.join(scratch,'.paper-loom-sync.json');
+                    const manifest=JSON.parse(await syncFs.readFile(marker,'utf8'));
+                    manifest.library=createHash('sha256').update(vault+'\n'+backup.folder).digest('hex');
+                    await syncFs.writeFile(marker,JSON.stringify(manifest));
+                    await syncFs.rename(scratch,nodePath.join(cache,'checkout'));
+                    scratch=nodePath.join(cache,'checkout');
+                    for(const file of backup.files)file.source=nodePath.join(cache,'checkout','files',...file.parts);
+                }
                 requireEmpty();
                 const result=await applyLibraryBackup(backup,{
                     vault,configDir,recoveryDir:`plugins/${this.manifest.id}/recovery`,includeSettings,localJournal:this.state.storageJournalPath,signal,
@@ -316,10 +328,11 @@ export default class PaperLoom extends Plugin {
                             return value===undefined?[]:[[key,value]];
                         });
                         const config={...this.state.config,...Object.fromEntries(restoredPrefs),folder:backup.folder,
-                            sync:{...this.state.config.sync!,enabled:false}};
+                            sync:{...options,enabled:enableAfterRestore&&options.mode!=='folder'}};
                         const next:State={...this.state,config,papers:backup.papers,chats:backup.chats,relations:backup.relations,
                             quickPrompts:backup.quickPrompts??this.state.quickPrompts};
                         await this.saveData(next);
+                        scratch=undefined; // The restored library now owns this checkout.
                         this.state=next;
                     },
                 });
@@ -392,6 +405,7 @@ export default class PaperLoom extends Plugin {
         this.registerEvent(this.app.workspace.on('file-open', attachConversation));
         this.registerEvent(this.app.workspace.on('layout-change', attachConversation));
         this.app.workspace.onLayoutReady(attachConversation);
+        this.app.workspace.onLayoutReady(()=>this.scheduleSync());
         this.register(() => this.app.workspace.getLeavesOfType('markdown').forEach(l => l.view.containerEl.querySelector('.pl-continue-note')?.remove()));
         const readerActions=new Set<HTMLElement>();
         const attachReader=()=>{for(const leaf of this.app.workspace.getLeavesOfType('pdf')){
@@ -4645,8 +4659,17 @@ function renderSyncSettings(host:HTMLElement,plugin:PaperLoom,refresh:()=>void) 
     if(sync.mode!=='folder'){
         new Setting(host).setName('저장소 연결 방식').addDropdown(d=>d.addOptions({existing:'기존 저장소 연결',create:'없으면 새 저장소 자동 생성'}).setValue(sync.createIfMissing?'create':'existing').onChange(async v=>{sync.createIfMissing=v==='create';await configure(true);}));
         textField('개인 계정의 저장소 이름',sync.target,async v=>{sync.target=v;await configure();});
-        new Setting(host).setName('저장소 공개 범위').setDesc('공개를 선택하면 논문 PDF와 대화 기록도 공개됩니다. 기존 저장소를 연결할 때는 현재 공개 범위와 일치해야 합니다.').addDropdown(d=>d.addOptions({private:'비공개',public:'공개'}).setValue(sync.visibility).onChange(async v=>{sync.visibility=v as SyncOptions['visibility'];await configure();}));
+        new Setting(host).setName('저장소 공개 범위').setDesc('공개를 선택하면 논문 PDF와 대화 기록도 공개됩니다. 기존 저장소를 연결할 때는 현재 공개 범위와 일치해야 합니다.').addDropdown(d=>d.addOptions({private:'비공개',public:'공개'}).setValue(sync.visibility).onChange(async v=>{sync.visibility=v as SyncOptions['visibility'];await configure(true);}));
 
+        if(sync.mode==='github'&&!sync.createIfMissing&&sync.visibility==='private'){
+            textField('GitHub CLI 소유자 (선택)',sync.githubCliOwner||'',async owner=>{
+                if(owner&&!/^[a-z0-9-]+$/i.test(owner)){new Notice('GitHub 계정 이름을 확인하세요.');return;}
+                sync.githubCliOwner=owner||undefined;await configure(true);
+            }).setDesc('이 PC에서 gh와 Git에 로그인했다면 저장소 소유자 이름을 입력하세요. 비워 두면 접근 토큰을 사용합니다.');
+        }
+        if(useCli(sync)){
+            host.createEl('p',{text:'GitHub CLI · '+sync.githubCliOwner+' 계정의 비공개 저장소 사용 중'});
+        }else{
         host.createEl('h4',{text:'접근 토큰 발급 및 등록'});
         const provider=sync.mode==='github'?'GitHub':'GitLab';
         if (sync.mode==='github') {
@@ -4683,12 +4706,16 @@ function renderSyncSettings(host:HTMLElement,plugin:PaperLoom,refresh:()=>void) 
             input.autocomplete='off';
             input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();void register();}});
         }).addButton(b=>b.setButtonText('토큰 등록').onClick(register));
+        }
     }else{
         textField('연결된 대상 폴더의 전체 경로',sync.target,async v=>{sync.target=v;await configure();});
     }
     const syncState=host.createEl('p',{text:plugin.syncStatus,attr:{role:'status'}});
     host.createEl('h4',{text:'새 보관함에 복원'});
-    let restoreSettings=true;
+    let restoreSettings=true,enableAfterRestore=false;
+    if(sync.mode!=='folder')new Setting(host).setName('복원 후 자동 저장 켜기')
+        .setDesc('쓰기 권한이 필요합니다. 서로 다른 변경은 백업에서 합치고 충돌하면 업로드를 중단합니다.')
+        .addToggle(t=>t.setValue(false).onChange(value=>enableAfterRestore=value));
     new Setting(host).setName('설정도 복원').setDesc('백업에 담긴 Paper Loom 및 옵시디언 설정을 가져옵니다.')
         .addToggle(t=>t.setValue(restoreSettings).onChange(value=>restoreSettings=value));
     let restoreController:AbortController|null=null;
@@ -4702,7 +4729,7 @@ function renderSyncSettings(host:HTMLElement,plugin:PaperLoom,refresh:()=>void) 
             b.setDisabled(true);
             try{
                 const previousController=plugin.controller;
-                const work=plugin.restoreSyncBackup(restoreSettings);
+                const work=plugin.restoreSyncBackup(restoreSettings,enableAfterRestore);
                 restoreController=plugin.controller===previousController?null:plugin.controller;
                 cancel.setDisabled(!restoreController);
                 syncState.textContent=plugin.syncStatus;
@@ -4736,7 +4763,7 @@ function renderSyncSettings(host:HTMLElement,plugin:PaperLoom,refresh:()=>void) 
         showAutomaticDisabled=()=>{t.setValue(false);};
         t.setValue(sync.enabled).onChange(async v=>{
             if(v&&!sync.target.trim()){new Notice('대상 위치를 먼저 입력하세요.');t.setValue(false);return;}
-            if(v&&sync.mode!=='folder'&&!plugin.app.secretStorage.getSecret(syncSecretId(sync))){new Notice('접근 토큰을 먼저 등록하세요.');t.setValue(false);return;}
+            if(v&&!useCli(sync)&&sync.mode!=='folder'&&!plugin.app.secretStorage.getSecret(syncSecretId(sync))){new Notice('접근 토큰을 먼저 등록하세요.');t.setValue(false);return;}
             plugin.resetSync();sync.enabled=v;await plugin.save();
         });
     });
