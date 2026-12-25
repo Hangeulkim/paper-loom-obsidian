@@ -1,3 +1,4 @@
+import {prepareReceive,type Receiver} from './receive';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import * as fs from 'node:fs/promises';
@@ -57,7 +58,7 @@ async function tree(git:Git,ref:string):Promise<Tree>{
  }
  return result;
 }
-export async function publish(dir:string,url:string,git:Git,signal:AbortSignal){
+export async function publish(dir:string,url:string,git:Git,signal:AbortSignal,receiver?:Receiver){
  const ref='refs/paper-loom/local-base',branch='refs/heads/paper-loom';
  const rev=async(name:string)=>(await git('rev-parse','--verify',name)).stdout.trim();
  const has=async(name:string)=>{try{return await rev(name);}catch(e){if((e as any).code!==128)throw e;return '';}};
@@ -88,6 +89,10 @@ export async function publish(dir:string,url:string,git:Git,signal:AbortSignal){
    await git('fetch','--no-tags','--',url,branch);
    const remote=await rev('FETCH_HEAD'),rt=await tree(git,remote);
    if(!rt.has(marker)||!bt.has(marker))conflict(marker);
+   if(receiver){
+    try{await git('merge-base',base,remote);}
+    catch(error){if((error as any).code===1)conflict('공통 백업 기록 없음');throw error;}
+   }
    const manifest=JSON.parse(await read(rt.get(marker)!)),lm=JSON.parse(await read(lt.get(marker)!));
    if(manifest.version!==1||!manifest.files)conflict(marker);
    const files=manifest.files;
@@ -95,6 +100,7 @@ export async function publish(dir:string,url:string,git:Git,signal:AbortSignal){
    for(const key of new Set([...bt.keys(),...lt.keys()])){
     const b=bt.get(key),r=rt.get(key),l=lt.get(key);
     if(key===marker||l===b||l===r)continue;
+    if(receiver&&!receiver.includeSettings&&key==='index/settings.json')continue;
     let id=l,stamp=lm.files[key]?.stamp;
     if(r!==b){
      if(!r||!b||!l)conflict(key);
@@ -125,12 +131,17 @@ export async function publish(dir:string,url:string,git:Git,signal:AbortSignal){
    }
    await index('update-index','--add','--cacheinfo','100644',await blob(JSON.stringify(manifest)),marker);
    const result=await index('write-tree');
+   const apply=receiver?await prepareReceive(dir,temp,lt,await tree(git,result),receiver,signal):undefined;
+   let tip=remote;
    if(result!==await rev(remote+'^{tree}')){
     const next=(await git(...author,'commit-tree',result,'-p',remote,'-m','Sync Paper Loom changes')).stdout.trim();
-    try{await git('push',url,next+':'+branch);}
+    try{await git('push',url,next+':'+branch);tip=next;}
     catch(error){if(attempt<2&&/rejected|fetch first|non-fast-forward|cannot lock ref/i.test(String(error)))continue;throw error;}
    }
-   await git('update-ref',ref,local);return;
+   const received=await apply?.();
+   // A pull advances the common ancestor only after the vault write succeeds.
+   await git('update-ref',ref,receiver?tip:local);
+   return received||0;
   }
  }finally{await fs.rm(temp,{recursive:true,force:true});}
 }

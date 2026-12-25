@@ -1,3 +1,4 @@
+import type {Receiver} from './receive';
 import {publish} from './publish';
 import * as fs from 'node:fs/promises';
 import {join,dirname,relative,isAbsolute,resolve,sep} from 'node:path';
@@ -18,7 +19,7 @@ function apiRequest(url:string,signal:AbortSignal,options:{headers:Record<string
  });
 }
 
-export interface SyncOptions {mode:'github'|'gitlab'|'folder'; target:string; host:string; seconds:number; enabled:boolean; createIfMissing:boolean; visibility:'private'|'public';includeSettings?:boolean; githubCliOwner?:string}
+export interface SyncOptions {mode:'github'|'gitlab'|'folder'; target:string; host:string; seconds:number; enabled:boolean; createIfMissing:boolean; visibility:'private'|'public';includeSettings?:boolean; githubCliOwner?:string;twoWay?:boolean}
 export const syncDefaults:SyncOptions={mode:'folder',target:'',host:'https://gitlab.com',seconds:5,enabled:false,createIfMissing:false,visibility:'private'};
 export const obsidianPreferenceFiles=new Set([
  'app.json','appearance.json','hotkeys.json','core-plugins.json','community-plugins.json','graph.json','types.json',
@@ -141,9 +142,14 @@ function snapshotGit(dir:string,url:string,login:string,token:string,signal:Abor
  const environment=token?env:{...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never'};
  return (...args:string[])=>exec('git',['-C',dir,'-c','core.longpaths=true','-c','core.autocrlf=false','-c','http.followRedirects=false',...args],{env:environment,signal,timeout,maxBuffer:32*1024*1024,windowsHide:true});
 }
-export async function pushSnapshot(dir:string,url:string,login:string,token:string,signal:AbortSignal){
+export async function remoteChanged(dir:string,url:string,login:string,token:string,signal:AbortSignal){
+ const git=snapshotGit(dir,url,login,token,signal,30000);
+ const tip=(await git('ls-remote','--heads',url,'refs/heads/paper-loom')).stdout.split(/\s/)[0];
+ return !tip||tip!==(await git('rev-parse','--verify','refs/paper-loom/local-base')).stdout.trim();
+}
+export async function pushSnapshot(dir:string,url:string,login:string,token:string,signal:AbortSignal,receiver?:Receiver){
  const git=snapshotGit(dir,url,login,token,signal);
- await git('init','-q');await publish(dir,url,git,signal);
+ await git('init','-q');return publish(dir,url,git,signal,receiver);
 }
 export async function fetchSnapshot(dir:string,url:string,login:string,token:string,signal:AbortSignal){
  const git=snapshotGit(dir,url,login,token,signal,900000);

@@ -8,7 +8,7 @@ import {defaultQuestionHeight,dragReaderDivider,minimumQuestionHeight,pickerPrev
 import * as nodePath from 'node:path';
 import * as syncFs from 'node:fs/promises';
 import {watch} from 'node:fs';
-import {useCli,fetchSnapshot,obsidianPreferenceFiles,readObsidianPreferences,resolveSyncRemote,pushSnapshot,syncSnapshot,syncDefaults,type SyncOptions} from './loom/sync';
+import {remoteChanged,useCli,fetchSnapshot,obsidianPreferenceFiles,readObsidianPreferences,resolveSyncRemote,pushSnapshot,syncSnapshot,syncDefaults,type SyncOptions} from './loom/sync';
 import {applyLibraryBackup,readLibraryBackup} from './loom/sync-restore';
 import {chatSegment} from './loom/partial-answer';
 import {defineVerifiedTerms} from './loom/term-definitions';
@@ -218,6 +218,19 @@ export default class PaperLoom extends Plugin {
     private syncTimer?:ReturnType<typeof setTimeout>;
     private syncRun?:AbortController;
     private syncDirty=false;
+    private pullTimer?:ReturnType<typeof setTimeout>;
+    private pullFailures=0;
+    private armPull(){
+        if(this.pullTimer)clearTimeout(this.pullTimer);
+        this.pullTimer=undefined;
+        const o=this.state.config.sync;
+        if(this.unloaded||this.syncRestoring||!o?.enabled||!o.twoWay||o.mode==='folder'||this.pullFailures>=3)return;
+        this.pullTimer=setTimeout(()=>{
+            this.pullTimer=undefined;
+            if(this.syncRun||this.syncTimer||this.controller){this.armPull();return;}
+            void this.runSync({poll:!this.syncDirty});
+        },60000*(2**this.pullFailures));
+    }
     private syncRestoring=false;
     scheduleSync(){
         if(this.unloaded||this.syncRestoring||!this.state.config.sync?.enabled)return;
@@ -226,14 +239,25 @@ export default class PaperLoom extends Plugin {
         this.syncTimer=setTimeout(()=>{this.syncTimer=undefined;void this.runSync();},this.state.config.sync.seconds*1000);
     }
     resetSync(){
+        if(this.pullTimer)clearTimeout(this.pullTimer);
+        this.pullTimer=undefined;this.pullFailures=0;
         if(this.syncTimer)clearTimeout(this.syncTimer);this.syncTimer=undefined;this.syncRun?.abort();this.syncDirty=false;
     }
-    async runSync({manual=false}={}){
+    async runSync({manual=false,poll=false}={}){
         if(this.syncRun||this.syncRestoring||this.unloaded)return;
         const saved=this.state.config.sync;
         if(!saved||(!manual&&!saved.enabled))return;
         const o={...saved};
+        if(o.twoWay&&o.mode!=='folder'&&this.controller){
+            this.syncDirty=true;
+            this.syncStatus='현재 작업이 끝나면 동기화를 다시 확인합니다.';
+            this.armPull();return;
+        }
+        if(this.pullTimer)clearTimeout(this.pullTimer);
+        this.pullTimer=undefined;
+        if(!poll)this.pullFailures=0;
         if(this.syncTimer)clearTimeout(this.syncTimer);this.syncTimer=undefined;this.syncDirty=false;
+        const previousStatus=this.syncStatus;
         const run=this.syncRun=new AbortController();this.syncStatus='변경 파일 확인 중…';
         try{
             if(!o.target.trim())throw new Error('저장 위치와 대상을 먼저 입력하세요.');
@@ -249,6 +273,14 @@ export default class PaperLoom extends Plugin {
                 if(!path.isAbsolute(o.target))throw new Error('마운트된 폴더의 전체 경로를 입력하세요.');
                 dest=path.join(await fs.realpath(o.target),'Paper Loom Backup');
             }else{await fs.mkdir(cache,{recursive:true});dest=path.join(cache,'checkout');}
+            let received=0;
+            const twoWay=o.twoWay&&o.mode!=='folder';
+            const connection=twoWay?await resolveSyncRemote(o,token,run.signal):undefined;
+            if(poll&&connection&&!this.pullFailures&&!(await remoteChanged(dest,connection.url,connection.login,token,run.signal))){
+                this.syncStatus=previousStatus;return;
+            }
+            const savedChain=this.saveChain;
+            await savedChain;
             const {papers,chats,relations,quickPrompts,version}=this.state;
             const settings=o.includeSettings&&canBackUpSettings(o)?{
                 paperLoom:Object.fromEntries(backedUpPaperLoomPreferences.map(key=>[key,this.state.config[key]])),
@@ -259,15 +291,60 @@ export default class PaperLoom extends Plugin {
             if(o.mode!=='folder'){
                 const pushed=path.join(cache,'last-push');
                 const revision=createHash('sha256').update(await fs.readFile(path.join(dest,'.paper-loom-sync.json'))).digest('hex');
-                if(manual||(await fs.readFile(pushed,'utf8').catch(()=>''))!==revision){
-                    const remote=await resolveSyncRemote(o,token,run.signal);
-                    await pushSnapshot(dest,remote.url,remote.login,token,run.signal);
+                if(manual||twoWay||(await fs.readFile(pushed,'utf8').catch(()=>''))!==revision){
+                    const remote=connection??await resolveSyncRemote(o,token,run.signal);
+                    const guard=(paths:string[])=>{
+                        if(this.unloaded||this.controller||this.saveChain!==savedChain||this.state.config.sync!==saved)
+                            throw Error('로컬 편집 중 · 다음 동기화에서 다시 확인합니다.');
+                        const open=new Set<string>();
+                        this.app.workspace.iterateAllLeaves(leaf=>{
+                            const file=(leaf.view as {file?:TFile}).file;
+                            if(file)open.add(file.path);
+                        });
+                        const busy=paths.find(path=>open.has(path));
+                        if(busy)throw Error('열린 파일 수신 보류 · 편집을 마치고 탭을 닫으세요 · '+busy);
+                    };
+                    received=await pushSnapshot(dest,remote.url,remote.login,token,run.signal,twoWay?{
+                        vault,folder:data.folder,guard,includeSettings:!!settings,
+                        persist:async backup=>{
+                            guard([]);
+                            const pending=new Map(papers.map(p=>[p.id,p.browserDownloadsPending]));
+                            for(const p of backup.papers){
+                                const downloads=pending.get(p.id);
+                                if(downloads)p.browserDownloadsPending=downloads;
+                            }
+                            const before=this.state;
+                            const next:State={...before,papers:backup.papers,chats:backup.chats,
+                                relations:backup.relations,quickPrompts:backup.quickPrompts??before.quickPrompts};
+                            this.state=next;
+                            try{await (this.saveChain=this.saveData(next));}
+                            catch(error){this.state=before;this.saveChain=Promise.resolve();throw error;}
+                            for(const leaf of [...this.app.workspace.getLeavesOfType(VIEW),...this.app.workspace.getLeavesOfType(READER)]){
+                                const view=leaf.view;
+                                if(view instanceof LoomView&&view.active){
+                                    const id=view.active.id;
+                                    view.active=next.papers.find(p=>p.id===id)??null;
+                                    if(view.chatId&&!next.chats?.some(c=>c.id===view.chatId))view.chatId=undefined;
+                                }
+                            }
+                        },
+                    }:undefined)||0;
+                    if(received){this.status='원격 변경 '+received+'개 반영';this.refresh();this.syncDirty=!!o.enabled;}
+
                     await fs.writeFile(pushed,revision);
                 }
             }
-            this.syncStatus=new Date().toLocaleTimeString()+' · 로컬 변경 '+count+'개 확인 · 동기화 완료';
-        }catch(e){if(!run.signal.aborted){this.syncStatus='동기화 실패 · '+(e instanceof Error?e.message:String(e));new Notice(this.syncStatus);}}
-        finally{this.syncRun=undefined;if(this.syncDirty)this.scheduleSync();}
+            this.pullFailures=0;
+            this.syncStatus=new Date().toLocaleTimeString()+' · 로컬 변경 '+count+'개 확인 · 수신 '+received+'개 · 동기화 완료';
+        }catch(e){if(!run.signal.aborted){
+            const reason=e instanceof Error?e.message:String(e);
+            this.syncStatus='동기화 실패 · '+reason;
+            if(reason.startsWith('동기화 충돌'))this.pullFailures=3;
+            else if(!/^(열린 파일|로컬 편집)/.test(reason))this.pullFailures++;
+            if(this.pullFailures>=3)this.syncStatus+=' · 수정 후 지금 동기화를 실행하세요.';
+            if(!poll||previousStatus!==this.syncStatus)new Notice(this.syncStatus);
+        }}
+        finally{this.syncRun=undefined;if(this.syncDirty)this.scheduleSync();else this.armPull();}
     }
     async restoreSyncBackup(includeSettings:boolean,enableAfterRestore=false){
         if(this.syncRun||this.syncRestoring||this.controller){
@@ -621,6 +698,7 @@ export default class PaperLoom extends Plugin {
         if(this.state.config.provider==='codex'&&this.aiRequestBudget?.used&&!this.controller?.signal.aborted)void this.refreshCodexQuota(true);
         clearTimeout(timer);
         this.controller = null;
+        if(this.syncDirty&&!this.syncRun)this.scheduleSync();
         this.aiRequestBudget=undefined;
         this.aiCostBudget=undefined;
         this.usageJobId=undefined;
@@ -4767,6 +4845,11 @@ function renderSyncSettings(host:HTMLElement,plugin:PaperLoom,refresh:()=>void) 
             plugin.resetSync();sync.enabled=v;await plugin.save();
         });
     });
+    if(sync.mode!=='folder')new Setting(host).setName('양방향 동기화')
+        .setDesc('자동 저장이 켜져 있으면 1분마다 원격 변경을 확인합니다. 논문·PDF·대화의 수정과 삭제도 받습니다. 열린 파일은 탭을 닫은 뒤 반영하며 설정은 가져오지 않습니다.')
+        .addToggle(t=>t.setValue(sync.twoWay===true).onChange(async value=>{
+            plugin.resetSync();sync.twoWay=value;await plugin.save();
+        }));
     new Setting(host).setName('변경 후 자동 저장 대기 시간 (초)').addText(t=>{t.setValue(String(sync.seconds));t.inputEl.type='number';t.inputEl.min='1';t.inputEl.onchange=async()=>{const n=Number(t.inputEl.value);if(!Number.isSafeInteger(n)||n<1||n>2147483){t.setValue(String(sync.seconds));return;}sync.seconds=n;await plugin.save();};});
 }
 
