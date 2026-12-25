@@ -38,3 +38,17 @@ it('explains the comparison before giving numbers and reserves test details for 
  expect(paperAnswerGuide(undefined,'그림 2의 P값이랑 검정명 알려줘')).toContain('요청한 검정명');
  expect(paperAnswerGuide(undefined,'그림 3에서 왜 이걸 비교해?')).toContain('각 모형');
 });
+
+it('keeps English names and expands acronyms once without Korean translations or a glossary',()=>{
+ for(const question of ['논문좀 최대한 자세하게 정리해줄래 한국어로','그림 2에서 왜 이걸 비교했어?','두 문장으로 설명해줘']){
+  const guide=paperAnswerGuide(undefined,question);
+  expect(guide).toContain('영어 풀네임 (약어)');
+  expect(guide).toContain('한국어 명칭을 붙이지 마세요');
+  expect(guide).toContain('뒤에는 약어만');
+  expect(guide).toContain('25~55자');
+  expect(guide).toContain('실제로 무엇이 달라졌는지');
+  expect(guide).not.toContain('각 불릿은 1~2문장');
+ }
+ expect(READING_SYSTEM).toContain('풀네임을 확인할 수 없으면 추측하지 않는다');
+ expect(READING_SYSTEM).toContain('실험 목적과 관찰 결과');
+});
