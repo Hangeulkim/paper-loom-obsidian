@@ -1552,3 +1552,21 @@ it('schedules GitHub updates only while automatic updates are enabled and cancel
         expect(check).toHaveBeenCalledOnce();
     }finally{plugin.cancelUpdate();vi.useRealTimers();}
 });
+
+it('keeps the current user request after long PDF evidence and app trailer instructions',async()=>{
+ const p=paper('long-source-order');
+ p.pdfPath='long.pdf';
+ p.pdfIndex={hash:'long',pages:[{page:1,text:'Evidence start. '+('Observed values. '.repeat(5100))+'Evidence end.'}],totalPages:1,truncated:false};
+ await writeFile(join(root,p.pdfPath),'%PDF-1.7 test');
+ plugin.state.config.provider='codex';plugin.state.papers=[p];
+ const question='이 지표의 계산과 검정이 어떻게 달라?';
+ askMock.mockImplementation(async (...args:unknown[])=>args[5]?JSON.stringify({pages:['PDF p.1'],searches:[],figure:''}):'측정값과 검정 기준을 구분합니다.');
+ await plugin.answer(p,'논문 질문',question,new AbortController().signal);
+ const [config,prompt]=askMock.mock.calls.at(-1)!;
+ expect(config.paperQuestion).toBe(true);
+ expect(prompt).toContain('Evidence end.');
+ expect(prompt.indexOf('Evidence end.')).toBeLessThan(prompt.lastIndexOf('독립 표본'));
+ expect(prompt).toContain('FOLLOW_UPS:');
+ expect(prompt).toContain('PAPER_FIGURES:');
+ expect(prompt.trim().endsWith(question)).toBe(true);
+});
