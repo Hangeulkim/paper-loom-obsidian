@@ -80,7 +80,7 @@ export function restoreExchange(chat:PaperChat):PaperChat {
     return {...chat,turns:[...chat.turns.slice(0,start),...record.turns,...chat.turns.slice(end)],
         removedExchanges:remaining.length?remaining:undefined};
 }
-const answerAppendices=/^### (?:자동으로 함께 참고한 논문|추가 확보 추천|외부 자료 검색|확인한 보충 PDF 범위|질문에 첨부한 자료|AI가 표시한 위치)(?=[ \t]*(?:·|$))/m;
+const answerAppendices=/^(?:### |>\s*\[!cite\]- )(?:자동으로 함께 참고한 논문|추가 확보 추천|외부 자료 검색|확인한 보충 PDF 범위|질문에 첨부한 자료|AI가 표시한 위치)(?=[ \t]*(?:·|$))/m;
 
 export function previousSourceReport(turn?:ChatTurn){
     if(!turn||turn.role!=='assistant'||turn.imported)return '';

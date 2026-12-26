@@ -1,7 +1,7 @@
 import {streamOpenAIResponse} from './response-stream';
 import {OutputLimitError} from './partial-answer';
 import {askRemote} from './remote-mcp';
-import {researchSystem,SUMMARY_EVIDENCE} from './prompt-guide';
+import {researchSystem,SUMMARY_EVIDENCE,READING_SYSTEM} from './prompt-guide';
 import {readUsage,type TokenUsage} from './ai-usage';
 import { localJson, localEndpoint, localOutputSchema, DEFAULT_LOCAL_ENDPOINT } from './local-ai';
 import { askCodex } from './codex';
@@ -10,6 +10,7 @@ import type {AnswerTiming} from './answer-timing';
 import { json } from './network';
 import type { ResearchPaper } from './domain';
 export interface AiConfig {
+    paperQuestion?:boolean;
     timing?:AnswerTiming;
     provider: 'openai' | 'anthropic' | 'codex' | 'claude-code' | 'compatible' | 'local' | 'remote-mcp';
     preview?:(text:string)=>void;
@@ -36,7 +37,7 @@ export async function ask(config: AiConfig, prompt: string, signal: AbortSignal,
     if (pdf && (config.pdfMaxMb??20)>0 && pdf.length > (config.pdfMaxMb??20) * 1024 * 1024)
         throw new Error('AI에 첨부할 PDF가 설정한 크기 한도를 초과했습니다. 설정에서 변경하거나 0(사용자 제한 없음)을 지정하세요.');
     if (image && (config.imageMaxMb??10)>0 && image.length > (config.imageMaxMb??10) * 1024 * 1024) throw new Error('선택 그림이 설정한 크기 한도를 초과했습니다. 설정에서 변경하거나 0(사용자 제한 없음)을 지정하세요.');
-    const system = researchSystem(schema);
+    const system = config.paperQuestion&&!schema?READING_SYSTEM:researchSystem(schema);
     if(config.provider==='remote-mcp'){
         if(!config.model.trim())throw new Error('로컬 LLM 모델 이름을 지정하세요.');
         if(pdf)throw new Error('로컬 LLM 연결은 PDF 텍스트 색인을 사용하세요.');
@@ -44,7 +45,7 @@ export async function ask(config: AiConfig, prompt: string, signal: AbortSignal,
     }
     if (config.provider === 'codex') {
         if (pdf) throw new Error('ChatGPT 로그인 연결은 PDF 텍스트 색인이 필요합니다. 원문 색인을 먼저 만드세요.');
-        return askCodex(config.codexPath || '', config.model, system, prompt, signal, image, schema,config.onUsage,config.codexEffort,false,config.timing);
+        return askCodex(config.codexPath || '', config.model, system, prompt, signal, image, schema,config.onUsage,config.codexEffort,false,config.timing,config.paperQuestion?config.preview:undefined);
     }
     if(config.provider==='claude-code'){
         if(pdf)throw new Error('Claude Code 연결에는 PDF 텍스트 색인이 필요합니다.');

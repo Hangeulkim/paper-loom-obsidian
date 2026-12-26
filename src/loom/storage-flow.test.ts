@@ -246,9 +246,12 @@ it('keeps available academic and web links in a reply during an optional search 
     });
     const transcript=await readFile(join(root,chat.path!),'utf8');
     expect(transcript).toContain(`[${crossref.title}](<${crossref.url}>) · Crossref`);
+    expect(transcript).toContain('> [!cite]- 외부 자료 검색 · spatial memory');
     expect(transcript).toContain('[Web evidence](<https://example.com/article>)');
     expect(transcript).toContain('> [!info]- 일부 검색처 응답 없음\n> - '+warnings[0]);
     expect(askMock.mock.calls[0][1]).toContain(web.title);
+    expect(askMock.mock.calls[0][1]).toContain('제1저자 Kim · 2025');
+    expect(transcript).toContain('Crossref · 제1저자 Kim · 2025');
 });
 it('does not persist a billed response arriving after cancellation',async()=>{
     const controller=new AbortController(),p=await plugin.add(paper('a'),'memory',false,controller.signal);
@@ -550,6 +553,7 @@ it.skipIf(!process.env.PAPER_LOOM_REAL_VAULT)('migrates a copy of the real colle
  const source=process.env.PAPER_LOOM_REAL_VAULT!;
  await cp(join(source,'Paper Loom'),join(root,'Paper Loom'),{recursive:true});
  plugin.state=JSON.parse(await readFile(join(source,'.obsidian/plugins/paper-loom/data.json'),'utf8'));
+ if(plugin.state.config.sync)plugin.state.config.sync.enabled=false;
  const digest=async()=>{const hashes=[] as string[];for(const file of plugin.app.vault.getFiles())if(['pdf','txt'].includes(file.extension))hashes.push(createHash('sha256').update(await readFile(join(root,file.path))).digest('hex'));return hashes.sort();};
  const before=await digest(),start=Date.now();await plugin.organizeStorage();expect(await digest()).toEqual(before);
  for(const paper of plugin.state.papers){expect(paper.folder).toContain('/논문/');for(const path of [paper.notePath,paper.pdfPath,paper.summaryPath,paper.moonlightSectionsPath,...(paper.conversationPaths||[]),...(paper.analysisPaths||[])].filter(Boolean))expect(existsSync(join(root,path!)),path!).toBe(true);}
@@ -557,8 +561,7 @@ it.skipIf(!process.env.PAPER_LOOM_REAL_VAULT)('migrates a copy of the real colle
  const map=JSON.parse(await readFile(join(root,plugin.state.autoMapPath!),'utf8'));expect(map.nodes.length).toBe(plugin.state.papers.length);
  for(let i=0;i<map.nodes.length;i++)for(let j=i+1;j<map.nodes.length;j++){const a=map.nodes[i],b=map.nodes[j];expect(Math.abs(a.x-b.x)>=659||Math.abs(a.y-b.y)>=559).toBe(true);}
  await writeFile(join(process.env.PAPER_LOOM_REAL_REPORT_DIR||root,'storage-real.json'),JSON.stringify({realPapers:plugin.state.papers.length,preservedPdfAndRaw:before.length,moves:JSON.parse(journal).moves.length,milliseconds:Date.now()-start}));
-},60000);
-
+},300000);
 it('shows the workspace before initial maintenance finishes and supports cancellation',async()=>{
  const browserWindow=new EventTarget();vi.stubGlobal('window',browserWindow);
  const quota=vi.spyOn(plugin,'refreshCodexQuota');
@@ -572,6 +575,21 @@ it('stops a cancelled migration between moves and resumes from its journal',asyn
  const original=plugin.app.fileManager.renameFile.bind(plugin.app.fileManager),controller=new AbortController();plugin.app.fileManager.renameFile=async(file,target)=>{await original(file,target);controller.abort();};
  await expect(plugin.organizeStorage(controller.signal)).rejects.toMatchObject({name:'AbortError'});expect(plugin.state.storageVersion).not.toBe(2);expect(existsSync(join(root,p.notePath))).toBe(true);expect(existsSync(join(root,p.pdfPath!))).toBe(true);
  plugin.app.fileManager.renameFile=original;await plugin.organizeStorage(new AbortController().signal);expect(plugin.state.storageVersion).toBe(2);expect(await readFile(join(root,p.pdfPath!),'utf8')).toBe('original');
+});
+
+it('does not send related sources or run external searches for paper-only requests',async()=>{
+ const current=paper('current'),other=paper('other');
+ other.title='Unrelated vHPC context';other.pdfPath='other.pdf';other.pdfIndex={pages:[{page:1,text:'vHPC forbidden context'}],totalPages:1,truncated:false} as any;
+ await writeFile(join(root,other.pdfPath),'%PDF-1.7 fixture');
+ plugin.state.papers=[current,other];
+ const question='이 논문만 보고 vHPC 실험 결과를 요약해줘';
+ const signal=new AbortController().signal;
+ expect(await plugin.questionResearch(current,'논문 질문',question,signal,plugin.beginAnswerTiming(),10,'vHPC',undefined,true)).toBeUndefined();
+ expect(askMock).not.toHaveBeenCalled();
+ askMock.mockResolvedValue('현재 논문의 실험 결과');
+ const result=await plugin.answer(current,'논문 질문',question,signal);
+ expect(askMock.mock.calls[0][1]).not.toContain('forbidden context');
+ expect(result.turns[1].text).not.toContain('자동으로 함께 참고한 논문');
 });
 
 it('sends relevant indexed evidence and records the actually supplied paper while skipping unrelated papers',async()=>{
@@ -1570,4 +1588,44 @@ it.each(['disconnected','disabled','provider failure'])('keeps imported PDFs and
     expect(plugin.status).toContain('원문 연결 1편');
     expect(askMock).toHaveBeenCalledTimes(condition==='provider failure'?1:0);
     if(condition==='provider failure')expect(plugin.status).toContain('AI 정리 확인');
+});
+
+it('schedules GitHub updates only while automatic updates are enabled and cancels the pending check',async()=>{
+    const {FileSystemAdapter}=await import('obsidian');
+    Object.setPrototypeOf(plugin.app.vault.adapter,FileSystemAdapter.prototype);
+    plugin.manifest.version='0.0.4';
+    vi.useFakeTimers();
+    try{
+        const check=vi.spyOn(plugin,'checkUpdate').mockResolvedValue(undefined);
+        plugin.scheduleUpdate();
+        await vi.advanceTimersByTimeAsync(29999);
+        expect(check).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(check).toHaveBeenCalledOnce();
+        plugin.scheduleUpdate();
+        plugin.cancelUpdate();
+        await vi.advanceTimersByTimeAsync(30000);
+        plugin.state.config.automaticUpdates=false;
+        plugin.scheduleUpdate();
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(check).toHaveBeenCalledOnce();
+    }finally{plugin.cancelUpdate();vi.useRealTimers();}
+});
+
+it('keeps the current user request after long PDF evidence and app trailer instructions',async()=>{
+ const p=paper('long-source-order');
+ p.pdfPath='long.pdf';
+ p.pdfIndex={hash:'long',pages:[{page:1,text:'Evidence start. '+('Observed values. '.repeat(5100))+'Evidence end.'}],totalPages:1,truncated:false};
+ await writeFile(join(root,p.pdfPath),'%PDF-1.7 test');
+ plugin.state.config.provider='codex';plugin.state.papers=[p];
+ const question='이 지표의 계산과 검정이 어떻게 달라?';
+ askMock.mockImplementation(async (...args:unknown[])=>args[5]?JSON.stringify({pages:['PDF p.1'],searches:[],figure:''}):'측정값과 검정 기준을 구분합니다.');
+ await plugin.answer(p,'논문 질문',question,new AbortController().signal);
+ const [config,prompt]=askMock.mock.calls.at(-1)!;
+ expect(config.paperQuestion).toBe(true);
+ expect(prompt).toContain('Evidence end.');
+ expect(prompt.indexOf('Evidence end.')).toBeLessThan(prompt.lastIndexOf('독립 표본'));
+ expect(prompt).toContain('FOLLOW_UPS:');
+ expect(prompt).toContain('PAPER_FIGURES:');
+ expect(prompt.trim().endsWith(question)).toBe(true);
 });

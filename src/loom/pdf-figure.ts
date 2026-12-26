@@ -24,8 +24,8 @@ async function withFigurePdf<T>(data:ArrayBuffer,signal:AbortSignal,resourceBase
     }finally{signal.removeEventListener('abort',abort);task?.cancel();const timer=setTimeout(()=>{pdfWorker.destroy();worker.terminate();},1000);void loading.destroy().catch(()=>{}).finally(()=>{clearTimeout(timer);pdfWorker.destroy();worker.terminate();});URL.revokeObjectURL(url);}
 }
 
-async function renderCrop(page:PDFPageProxy,rect:NormalRect,canvas:HTMLCanvasElement,render:(task:RenderTask)=>Promise<void>,signal:AbortSignal){
-    const viewport=page.getViewport({scale:4});
+async function renderCrop(page:PDFPageProxy,rect:NormalRect,canvas:HTMLCanvasElement,render:(task:RenderTask)=>Promise<void>,signal:AbortSignal,scale=4){
+    const viewport=page.getViewport({scale});
     const left=Math.floor(rect.x*viewport.width),top=Math.floor(rect.y*viewport.height);
     canvas.width=Math.ceil((rect.x+rect.width)*viewport.width)-left;
     canvas.height=Math.ceil((rect.y+rect.height)*viewport.height)-top;
@@ -54,7 +54,7 @@ export function figureFromSavedRegion(data:ArrayBuffer,pageNumber:number,region:
     });
 }
 
-export function numberedFigure(data:ArrayBuffer,index:PdfIndex|number,request:FigureRequest,signal:AbortSignal,resourceBase='',cropOnly=false,timing?:AnswerTiming,preferPanel=false){
+export function numberedFigure(data:ArrayBuffer,index:PdfIndex|number,request:FigureRequest,signal:AbortSignal,resourceBase='',cropOnly=false,timing?:AnswerTiming,preferPanel=false,scale=4){
     const measure=<T>(phase:AnswerPhase,work:()=>Promise<T>)=>timing?timing.measure(phase,signal,work):work();
     signal.throwIfAborted();
     const candidates=typeof index==='number'?[index]:index.pages.filter(page=>figureMention(page.text,request)).map(page=>page.page);
@@ -123,7 +123,7 @@ export function numberedFigure(data:ArrayBuffer,index:PdfIndex|number,request:Fi
             const figure={page:drawingPage.pageNumber,...(drawingPage===page?{}:{captionPage:page.pageNumber}),...(panelCrop?{panelCropped:true}:{}),
                 caption,text:items.map(item=>item.str).join(' '),label:request.label,panel:request.panel,rects:[rect]};
             if(cropOnly&&!crop)return {...figure,image:undefined};
-            return {...figure,image:await renderCrop(drawingPage,rect,canvas,render,signal)};
+            return {...figure,image:await renderCrop(drawingPage,rect,canvas,render,signal,scale)};
         });
     },timing);
 }

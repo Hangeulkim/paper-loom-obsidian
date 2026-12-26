@@ -57,7 +57,7 @@ export async function claudeCodeLoginStatus(path:string,signal:AbortSignal){
 const streamArgs=['--print','--input-format','stream-json','--output-format','stream-json','--verbose',
     '--no-session-persistence','--no-chrome','--setting-sources','',
     '--settings',JSON.stringify({disableAllHooks:true}),
-    '--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--disallowedTools','mcp__*','--tools',''];
+    '--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--disallowedTools','mcp__*'];
 
 export async function claudeCodeModels(path:string,signal:AbortSignal){
     const binary=await claudeCodeExecutable(path);
@@ -66,7 +66,7 @@ export async function claudeCodeModels(path:string,signal:AbortSignal){
     const input=JSON.stringify({type:'control_request',request_id:requestId,request:{subtype:'initialize'}})+'\n';
     const cwd=await mkdtemp(join(tmpdir(),'paper-loom-claude-'));
     try{
-        const {code,stdout}=await run(binary,streamArgs,cwd,input,signal,15000);
+        const {code,stdout}=await run(binary,[...streamArgs,'--tools',''],cwd,input,signal,15000);
         signal.throwIfAborted();
         const models=new Map<string,string>();
         if(code===0) for(const line of stdout.split(/\r?\n/)){
@@ -86,12 +86,13 @@ export async function claudeCodeModels(path:string,signal:AbortSignal){
 }
 
 export async function askClaudeCode(path:string,model:string,system:string,prompt:string,signal:AbortSignal,
-    image?:Buffer,schema?:Record<string,unknown>,onUsage?:(usage:TokenUsage|null)=>Promise<void>){
+    image?:Buffer,schema?:Record<string,unknown>,onUsage?:(usage:TokenUsage|null)=>Promise<void>,webSearch=false){
     const binary=await claudeCodeExecutable(path);
     await checkLogin(binary,signal);
     const cwd=await mkdtemp(join(tmpdir(),'paper-loom-claude-'));
     try{
-        const args=[...streamArgs,'--system-prompt',system];
+        const args=[...streamArgs,'--tools',webSearch?'WebSearch':'','--system-prompt',system];
+        if(webSearch)args.push('--allowedTools','WebSearch','--max-turns','5');
         if(model.trim())args.push('--model',model.trim());
         if(schema)args.push('--json-schema',JSON.stringify(schema));
         const content:[{type:'text';text:string},...{type:'image';source:{type:'base64';media_type:'image/png';data:string}}[]]=[{type:'text',text:prompt}];
@@ -100,13 +101,22 @@ export async function askClaudeCode(path:string,model:string,system:string,promp
         const {code,stdout}=await run(binary,args,cwd,input,signal,300000);
         signal.throwIfAborted();
         let result:{type?:string;subtype?:string;is_error?:boolean;result?:string;structured_output?:unknown;usage?:unknown}|undefined;
+        let searched=false,subscriptionDenied=false;
         for(const line of stdout.split(/\r?\n/)){
-            try{const event=JSON.parse(line);if(event?.type==='result')result=event;}catch{/* Ignore diagnostic output. */}
+            let event;
+            try{event=JSON.parse(line);}catch{continue;}
+            if(event?.type==='result')result=event;
+            if(event?.type==='assistant'&&event.error==='oauth_org_not_allowed')subscriptionDenied=true;
+            if(webSearch&&event?.type==='assistant'&&Array.isArray(event.message?.content)){
+                searched ||= event.message.content.some((item:{name?:string})=>item.name==='WebSearch');
+            }
         }
+        if(subscriptionDenied)throw new Error('Claude Code에서 현재 계정의 구독 사용을 거부했습니다 (oauth_org_not_allowed). Claude 계정과 구독 상태를 확인하세요.');
         if(code!==0||!result||result.is_error||result.subtype!=='success')throw new Error('Claude Code 요청이 실패했습니다. CLI 버전, 로그인 및 사용 한도를 확인하세요.');
         const answer=schema&&result.structured_output!==undefined?JSON.stringify(result.structured_output):result.result;
         if(typeof answer!=='string'||!answer.trim())throw new Error('Claude Code의 텍스트 응답이 없습니다.');
         await onUsage?.(readUsage(result.usage,'anthropic'));
+        if(webSearch&&!searched)throw new Error('Claude Code 웹 검색 실행을 확인하지 못했습니다.');
         return answer;
     }finally{await rm(cwd,{recursive:true,force:true});}
 }

@@ -14,7 +14,7 @@ const samePath=(a:string,b:string)=>process.platform==='win32'
     :a.normalize('NFC')===b.normalize('NFC');
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 
-function segments(path:string){
+export function segments(path:string){
     const parts=path.split('/');
     if(parts.some(name=>!name||name.startsWith('.')||/[<>:"|?*\\\x00-\x1f]|[ .]$/.test(name)||
         /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)))
@@ -38,7 +38,7 @@ export interface LibraryBackup {
     files:RestoreFile[];
 }
 
-export async function readLibraryBackup(directory:string,signal:AbortSignal):Promise<LibraryBackup>{
+export async function readLibraryBackup(directory:string,signal:AbortSignal,locate?:(key:string)=>string):Promise<LibraryBackup>{
     const base=await fs.realpath(directory);
     const checkedFile=async(path:string)=>{
         signal.throwIfAborted();
@@ -52,7 +52,7 @@ export async function readLibraryBackup(directory:string,signal:AbortSignal):Pro
     if(!object(manifest)||manifest.version!==1||!object(manifest.files))throw new Error(badSnapshot);
     const entries=manifest.files;
     const readIndex=async(path:string)=>{
-        const file=join(base,...segments(path));
+        const file=locate?.(path)??join(base,...segments(path));
         await checkedFile(file);
         const bytes=await fs.readFile(file,{signal});
         const entry=entries[path];
@@ -72,7 +72,7 @@ export async function readLibraryBackup(directory:string,signal:AbortSignal):Pro
         if(path==='index/library.json'||path==='index/settings.json')continue;
         if(path.startsWith('files/')){
             const parts=segments(path.slice('files/'.length));
-            const source=join(base,'files',...parts);
+            const source=locate?.(path)??join(base,'files',...parts);
             const info=await checkedFile(source);
             if(!object(entry)||typeof entry.stamp!=='string'||Number(entry.stamp.split(':')[0])!==info.size)
                 throw new Error(badSnapshot);
