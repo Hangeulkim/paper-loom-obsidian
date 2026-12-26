@@ -10,6 +10,11 @@ export function originalPdfPages(paper:{pdfPath?:string;pdfIndex?:PdfIndex}):Ori
     if(paper.pdfPath&&paper.pdfIndex)return {path:paper.pdfPath,totalPages:paper.pdfIndex.totalPages};
 }
 
+const supplementMention=/\b(?:supplement(?:ary|al)?\s+(?:info(?:rmation)?|data|materials?|methods?|fig(?:ure)?s?|tables?|appendix|files?|notes?|videos?|movies?)|supporting\s+(?:information|materials?|data)|additional\s+file\s*\d+|(?:fig(?:ure)?s?|tables?)\.?\s*S\.?\s*\d+[a-z]?|SI\s+Appendix)\b/i;
+export function mentionsSupplement(text:string){
+    return supplementMention.test(text)||/보충\s*(?:자료|그림|표|실험|방법)|부록|서플|(?:^|\s)supp(?:l)?\b/i.test(text);
+}
+
 export const supplementaryMethodsRequest = /\b(?:supplement(?:ary|al)?|supporting|extended)\s+(?:materials?\s+and\s+)?methods?\b|보충\s*(?:자료(?:의|에 있는)?\s*)?(?:method|방법|실험)/i;
 const methodsEvidence = /\b(?:methods?|procedure|acquisition|recorded|calibrat\w*|measured|computed|collected|analysis|preprocessing)\b/gi;
 const methodsHeading = /\b(?:supplement(?:ary|al)?|extended|supporting)\s+(?:materials?\s+and\s+)?methods?\b/i;
@@ -32,12 +37,32 @@ export function supplementaryEvidence(documents:SupplementaryDocument[], query:s
     const perDocument = !query.trim() && limit && documents.length>1
         ? documents.map(()=>Math.floor(limit/documents.length))
         : undefined;
+    // Overview tasks need evidence from later pages even when the cover fills the budget.
+    const pageBudget=new Map<string,number>();
+    if(!query.trim()&&limit){
+        for(const [index] of documents.entries()){
+            const pages=candidates.filter(page=>page.order===index);
+            const budget=perDocument?.[index]??limit;
+            if(pages.reduce((total,page)=>total+page.text.length+page.tag.length+5,0)<=budget)continue;
+            const count=Math.min(pages.length,Math.max(1,Math.floor(budget/800)));
+            const selected=new Set<number>();
+            for(let i=0;i<count;i++)selected.add(Math.round(i*(pages.length-1)/Math.max(1,count-1)));
+            let left=budget;
+            const prioritized=[...selected].map(i=>pages[i]).sort((a,b)=>a.text.length-b.text.length);
+            for(const [i,page] of prioritized.entries()){
+                const allowance=Math.min(page.text.length+page.tag.length+5,Math.floor(left/(count-i)));
+                pageBudget.set(page.tag,allowance);
+                left-=allowance;
+            }
+            for(const page of pages)if(!pageBudget.has(page.tag))pageBudget.set(page.tag,0);
+        }
+    }
     const pages:SupplementaryPage[] = [];
     const blocks:string[] = [];
     for (const {tag, text, path, page, label, order, heading} of candidates) {
         const header = `[${tag}]\n`;
         if (remaining <= header.length + 2) break;
-        const room = Math.min(remaining,perDocument?.[order]??Infinity) - header.length - 2;
+        const room = Math.min(remaining,perDocument?.[order]??Infinity,pageBudget.get(tag)??Infinity) - header.length - 2;
         if (room <= 0) continue;
         const start=heading===undefined ? 0 : Math.max(0,heading-Math.floor(room/5));
         const excerpt = text.slice(start, start+room);

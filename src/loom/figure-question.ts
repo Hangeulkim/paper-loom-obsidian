@@ -1,7 +1,11 @@
 export interface FigureRequest {label:string;number:string;panel?:string}
 // PDF small caps may be extracted as separate letter items.
 const pdfFigureLabel='(?:f\\s*i\\s*g(?:\\s*u\\s*r\\s*e)?\\.?\\s*|그림\\s*)';
+function plainFigureText(text:string){
+    return text.replace(/(\*{1,2}|_{1,2}|`)([^\r\n]+?)\1/g,'$2');
+}
 export function figureRequests(text:string):FigureRequest[] {
+    text=plainFigureText(text);
     const requests=new Map<string,FigureRequest>();
     const multiplePanels=new Set<string>();
     for(const match of text.matchAll(/(?:(\bsupplement(?:ary|al)?\s+)?\bfig(?:ure)?\.?\s*|그림\s*)(S?\d+)(?:\s*[-–]?\s*([a-z])(?!\w))?(?![\w\d])/gi)){
@@ -10,7 +14,7 @@ export function figureRequests(text:string):FigureRequest[] {
         const request=requests.get(number);
         if(request?.panel&&panel&&request.panel!==panel)multiplePanels.add(number);
         const after=text.slice((match.index??0)+match[0].length);
-        if(panel&&/^\s*(?:[-–—~&,/]|및|와|과|이랑|랑|부터|하고|and\b)\s*(?:S?\d+\s*)?[a-z](?!\w)/i.test(after))multiplePanels.add(number);
+        if(panel&&/^\s*(?:[-–—~&·,/]|및|와|과|이랑|랑|부터|하고|and\b)\s*(?:S?\d+\s*)?[a-z](?!\w)/i.test(after))multiplePanels.add(number);
         if(!request||(!request.panel&&panel))requests.set(number,{label:`Figure ${number}`,number,panel});
     }
     for(const number of multiplePanels)requests.get(number)!.panel=undefined;
@@ -24,6 +28,25 @@ export function figureRequest(question:string):FigureRequest|undefined {
 export function figuresInQuestion(question:string) {
     return new Map(figureRequests(question).map(request=>[request.number,request]));
 }
+export function answerFigureReferences(text:string):{request:FigureRequest;offset:number}[] {
+    text=plainFigureText(text);
+    const references:{request:FigureRequest;offset:number}[]=[];
+    const pattern=/(?:(\bsupplement(?:ary|al)?\s+)?\bfig(?:ure)?\.?\s*|그림\s*)(S?\d+)(?:\s*[-–]?\s*([a-z])(?!\w))?(?!\w)/gi;
+    for(const match of text.matchAll(pattern)){
+        const first=(match[1]?'S'+match[2].replace(/^S/i,''):match[2]).toUpperCase();
+        const add=(number:string,panel:string|undefined,offset:number)=>references.push({request:{label:`Figure ${number}`,number,panel:panel?.toUpperCase()},offset});
+        add(first,match[3],match.index);
+        let offset=match.index+match[0].length;
+        while(match[3]){
+            const next=/^\s*[·,/&]\s*(?:(S?\d+)\s*)?([a-z])(?!\w)/i.exec(text.slice(offset));
+            if(!next)break;
+            const number=next[1]?.toUpperCase();
+            add(number&&first.startsWith('S')&&!number.startsWith('S')?'S'+number:number||first,next[2],offset);
+            offset+=next[0].length;
+        }
+    }
+    return references;
+}
 export function readAnswerFigures(text:string) {
     const line=text.match(/^PAPER_FIGURES:[ \t]*(.*)$/m);
     if(!line)return {answer:text,figures:[] as FigureRequest[]};
@@ -33,7 +56,7 @@ export function readAnswerFigures(text:string) {
     try{
         const labels:unknown=JSON.parse(line[1]);
         if(Array.isArray(labels)){
-            const requested=labels.flatMap(label=>typeof label==='string'?figureRequests(label):[]);
+            const requested=labels.flatMap(label=>typeof label==='string'?answerFigureReferences(label).map(ref=>ref.request):[]);
             const explicitPanels=new Set(requested.filter(request=>request.panel).map(request=>request.number));
             const chosen=new Map<string,FigureRequest>();
             for(const request of requested){
@@ -43,7 +66,8 @@ export function readAnswerFigures(text:string) {
                     : mentions.find(item=>item.number===request.number);
                 if(mention)chosen.set(mention.label+(mention.panel||''),mention);
             }
-            const order=(request:FigureRequest)=>body.search(new RegExp(figurePattern(request),'i'));
+            const references=answerFigureReferences(body);
+            const order=(request:FigureRequest)=>references.find(ref=>ref.request.number===request.number&&(!request.panel||request.panel===ref.request.panel))?.offset??Infinity;
             return {answer,figures:[...chosen.values()].sort((a,b)=>order(a)-order(b))};
         }
     }catch{/* A missing figure list must not hide the answer. */}
@@ -58,8 +82,10 @@ export function figureMention(text:string,request:FigureRequest):boolean {
     return new RegExp(`(?:\\b|(?=그림))${figurePattern(request)}(?![\\d])`,'i').test(text);
 }
 export function figurePanelMention(text:string,request:FigureRequest):boolean {
+    text=plainFigureText(text);
     if(!request.panel)return figureMention(text,request);
-    return new RegExp(`(?:\\b|(?=그림))${figurePattern(request)}\\s*[-–]?\\s*${request.panel}(?![\\da-z])`,'i').test(text);
+    return answerFigureReferences(text).some(ref=>ref.request.number===request.number&&ref.request.panel===request.panel)
+        ||new RegExp(`(?:\\b|(?=그림))${figurePattern(request)}\\s*[-–]?\\s*${request.panel}(?![\\da-z])`,'i').test(text);
 }
 export function captionHeading(line:string,request:FigureRequest):boolean {
     return new RegExp(`^\\s*${figurePattern(request)}\\s*[.:|–—-]`,'i').test(line);

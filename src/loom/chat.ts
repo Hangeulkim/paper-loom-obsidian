@@ -18,7 +18,7 @@ export function chatSourceMarkdown(source?:ChatSource,question=''):string {
     const imagePath=source.panel?.imagePath||source.imagePath;
     return imagePath?`${location}\n\n${source.panel?.label||'선택 그림'}: ![[${link(imagePath)}]]`:location;
 }
-export interface ChatTurn { attachedImagePath?:string; attachedPdfNames?:string[]; usageId?:string; usagePartial?:boolean; continuation?:{prompt:string;offset:number;supplementaryPages?:SupplementaryPage[];supplementaryText?:string}; followUps?:string[]; source?:ChatSource; figures?:AnswerFigure[]; role: 'user' | 'assistant'; text: string; at: string; imported?:boolean }
+export interface ChatTurn { sourceReport?:string; attachedImagePath?:string; attachedPdfNames?:string[]; usageId?:string; usagePartial?:boolean; continuation?:{prompt:string;offset:number;supplementaryPages?:SupplementaryPage[];supplementaryText?:string}; followUps?:string[]; source?:ChatSource; figures?:AnswerFigure[]; role: 'user' | 'assistant'; text: string; at: string; imported?:boolean }
 
 export function answerFigurePreviews(question:ChatTurn|undefined,answer:ChatTurn,panelExists:(path:string)=>boolean):AnswerFigure[] {
     const requested=figuresInQuestion(question?.text||'');
@@ -35,12 +35,20 @@ export function answerFigurePreviews(question:ChatTurn|undefined,answer:ChatTurn
         fullPage:!target?.panel&&!panel&&source.rects.length===1&&source.rects[0].x===0&&source.rects[0].y===0
             &&source.rects[0].width===1&&source.rects[0].height===1,
     }]:[];
-    return [...original,...listed.filter(figure=>{
+    const matching=listed.filter(figure=>{
         if(!requested.size)return true;
         const entry=figureRequests(figure.label)[0];
         const exact=entry&&requested.get(entry.number);
-        return exact&&(!exact.panel||entry.panel===exact.panel)&&(!original.length||target?.number!==entry.number);
-    })];
+        return exact&&(!exact.panel||entry.panel===exact.panel);
+    });
+    const previews=new Map<string,AnswerFigure>();
+    for(const figure of [...original,...matching]){
+        const key=JSON.stringify([figure.pdfPath,figure.page,figure.label]);
+        const previous=previews.get(key);
+        if(!previous||((previous.fullPage||!panelExists(previous.imagePath))&&
+            !figure.fullPage&&panelExists(figure.imagePath)))previews.set(key,figure);
+    }
+    return [...previews.values()];
 }
 interface RemovedExchange { start:number; turns:ChatTurn[]; replacementUsageId?:string }
 export interface PaperChat { id: string; paperId: string; title: string; turns: ChatTurn[]; removedExchanges?:RemovedExchange[]; path?: string; imported?:boolean; sourceUrl?:string; rawPath?:string; sourceKey?:string; derivedFrom?:{chatId:string;start:number;end:number;path?:string}[] }
@@ -73,6 +81,28 @@ export function restoreExchange(chat:PaperChat):PaperChat {
         removedExchanges:remaining.length?remaining:undefined};
 }
 const answerAppendices=/^### (?:자동으로 함께 참고한 논문|추가 확보 추천|외부 자료 검색|확인한 보충 PDF 범위|질문에 첨부한 자료|AI가 표시한 위치)(?=[ \t]*(?:·|$))/m;
+
+export function previousSourceReport(turn?:ChatTurn){
+    if(!turn||turn.role!=='assistant'||turn.imported)return '';
+    if(turn.sourceReport)return turn.sourceReport;
+    if(!turn.text.startsWith('분석 입력:'))return '';
+    const body=turn.text.split(/^### AI가 표시한 위치/m,1)[0];
+    const start=body.search(answerAppendices);
+    return start<0?'':body.slice(start).trim();
+}
+
+export function readerAnswer(turn:ChatTurn){
+    if(turn.sourceReport||turn.imported||!turn.text.startsWith('분석 입력:'))return turn.text;
+    const marks=turn.text.match(/^### AI가 표시한 위치[\s\S]*/m)?.[0];
+    return [answerContext(turn.text),marks].filter(Boolean).join('\n\n');
+}
+
+export function requestsSources(question:string){
+    const source=/(?:참고\s*(?:한\s*)?(?:논문|문헌|자료)|관련\s*(?:논문|연구|문헌)|인용\s*논문|출처|검색\s*(?:결과|내역|목록)|자료\s*목록|레퍼런스|references?|bibliography|sources?)/i;
+    if(!source.test(question)||/(?:표시|표기|나열|출력|적지|보여주지|쓰지|목록).{0,8}(?:말|마|빼|생략|제외)|(?:출처|목록|참고\s*문헌)\s*(?:없이|빼|제외|생략)/.test(question))return false;
+    if(/(?:참고|검색|활용|참조|찾아)(?:도\s*)?(?:해(?:서|가지고)|하고|해서|보고|서|해서라도).*(?:설명|분석|답변|해석)/.test(question)&&!/목록|표시|나열|보여|출처도/.test(question))return false;
+    return /보여|알려|제시|명시|표시|표기|나열|붙여|뽑아|적어|달아|찾아|추천|목록|리스트|정리|뭐|어디|어떤|무슨|(?:논문|문헌|출처|자료|결과)\s*(?:줘|주세요)|list|show|cite|provide|include/i.test(question)||question.trim().replace(source,'').match(/^[\s?？]*$/)!==null;
+}
 
 export function answerContext(text:string):string {
     return text.split(answerAppendices,1)[0].replace(/^분석 입력:[^\r\n]*(?:\r?\n)+/,'').trim();

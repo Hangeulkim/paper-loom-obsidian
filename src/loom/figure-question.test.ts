@@ -45,3 +45,15 @@ it('keeps individually explained panels without a full figure or a cited-only pa
  const trailer='PAPER_FIGURES: ["Figure 3", "Figure 3J", "Figure 3K", "Figure 3L"]';
  expect(readAnswerFigures(body+'\n'+trailer).figures.map(figure=>figure.panel)).toEqual(['J','K']);
 });
+it('matches a figure and panel when the answer bolds only its number',()=>{
+ const body='Figure **2B** shows the change.';
+ const parsed=readAnswerFigures(body+'\nPAPER_FIGURES: ["Figure 2B"]');
+ expect(parsed.answer).toBe(body);
+ expect(parsed.figures).toEqual([{label:'Figure 2',number:'2',panel:'B'}]);
+});
+it('keeps all abbreviated panel references in their answer order',()=>{
+ const answer='**Figure 2C·2F·2G**를 비교합니다.';
+ const trailer='PAPER_FIGURES: ["Figure 2G", "Figure 2F", "Figure 2C"]';
+ expect(readAnswerFigures(answer+'\n'+trailer).figures.map(figure=>figure.panel)).toEqual(['C','F','G']);
+ expect(figureRequest(answer)?.panel).toBeUndefined();
+});

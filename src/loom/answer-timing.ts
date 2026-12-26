@@ -11,7 +11,7 @@ export type AnswerPhase='request'|'search-keywords'|'search-europepmc'|'search-c
     |'codex-login'|'codex-run'|'codex-thread-started'|'codex-turn-started'|'codex-first-reasoning'
     |'codex-first-message'|'codex-turn-completed'|'codex-process-exit'|'codex-usage-save';
 type EndState='ok'|'failed'|'cancelled'|'timeout';
-type Provider='openai'|'anthropic'|'codex'|'compatible'|'local'|'remote-mcp';
+type Provider='openai'|'anthropic'|'codex'|'claude-code'|'compatible'|'local'|'remote-mcp';
 type Event={
     at:string;requestId:string;provider:Provider;origin:'question'|'continuation'|'diagnostic';
     phase:AnswerPhase;event:'start'|'finish'|'mark';span?:string;parent?:string;figure?:string;

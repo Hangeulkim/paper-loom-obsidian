@@ -1249,9 +1249,9 @@
 .paper-loom .pl-figure-gallery-nav { align-items:center; }
 .paper-loom .pl-figure-gallery-nav > small { font-variant-numeric:tabular-nums; }
 .paper-loom .pl-figure-gallery-status { padding:var(--size-4-2); color:var(--text-muted); }
-.paper-loom .pl-reader.is-figure-gallery .pl-answer-figures,
-.paper-loom .pl-reader.is-figure-gallery .pl-chat-turn[data-role="assistant"] .pl-turn-body :is(.image-embed,img):not(.pl-marked-figure,.pl-marked-figure *) { display:none; }
 .paper-loom .pl-figure-reader > .pl-figure-viewport { flex:none; min-block-size:0; margin:var(--size-4-2); }
+.paper-loom .pl-reader.is-figure-gallery .pl-gallery-active-turn .pl-answer-figures,
+.paper-loom .pl-reader.is-figure-gallery .pl-gallery-active-turn .pl-turn-body :is(.image-embed,img):not(.pl-marked-figure,.pl-marked-figure *) { display:none; }
 .paper-loom .pl-figure-reader > .pl-figure-viewport:is(.is-zoomed,.is-fit-area) { flex:1 1 0; max-block-size:none; }
 .paper-loom .pl-figure-viewport {
   min-inline-size:0; border-radius:var(--radius-s);

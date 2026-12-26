@@ -1,3 +1,4 @@
+import {keywordKey,unambiguousGroups} from './research-keywords';
 export interface QuickPrompt { id:string; title:string; text:string }
 const PREVIOUS_DEFAULT_PROMPTS:QuickPrompt[]=[
  {id:"detail",title:"논문 자세히 설명",text:"이 논문을 비전공자도 이해할 만큼 자세히 설명하세요. 제공된 원문으로 확인 가능한 내용만 사용하세요.\n순서: 1) 연구가 해결하려는 문제와 기존 지식의 빈틈 2) 연구 질문과 가설 3) 대상·조건·대조군·측정값·실험 흐름 4) 분석 방법의 입력→계산→출력과 선택 이유 5) 핵심 결과와 근거 6) 저자의 해석과 가능한 대안 7) 한계와 후속 질문.\n용어는 처음 등장할 때 원문 이름, 한국어 뜻, 이 연구에서 하는 일을 설명하세요. 결과마다 어떤 조건을 비교했는지 밝혀 주세요. 수치·표본 수·페이지는 원문에서 확인한 것만 표시하세요. 인과관계와 상관관계를 구분하고, 자료 일부만 제공됐다면 빠진 범위를 먼저 밝히세요. 확인되지 않은 항목은 '제공 자료에서 확인할 수 없음'으로 표시하세요. 단순한 짧은 요약으로 끝내지 마세요."},
@@ -39,17 +40,52 @@ export interface PaperTerm {term:string;meaning:string;aliases:string[];evidence
 export function parseTerms(answer:string,source:string):PaperTerm[]{
  const raw=JSON.parse(answer.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));
  if(!Array.isArray(raw))throw new Error('단어 정리 응답 형식을 확인하지 못했습니다.');
- const seen=new Set<string>();return raw.map(x=>{
- if(typeof x.term!=='string'||!x.term.trim()||x.term.length>100||typeof x.meaning!=='string'||x.meaning.length>2000||typeof x.evidence!=='string'||x.evidence.length<8||!source.includes(x.evidence))throw new Error('단어 정리의 근거 문장이 원문과 일치하지 않습니다.');
- if(!Array.isArray(x.aliases)||x.aliases.some((a:unknown)=>typeof a!=='string'||a.length>100))throw new Error('용어 별칭 형식을 확인하세요.');
- return {term:x.term.trim(),meaning:x.meaning,aliases:x.aliases,evidence:x.evidence};
- }).filter(x=>{const key=x.term.normalize('NFKC').toLowerCase();if(seen.has(key))return false;seen.add(key);return true;});
+ const seen=new Set<string>();
+ const terms:PaperTerm[]=[];
+ const normalized=source.replace(/\s+/g,' ');
+ for(const item of raw){
+    if(!item||typeof item.term!=='string'||!item.term.trim()||item.term.length>100||
+        typeof item.meaning!=='string'||!item.meaning.trim()||item.meaning.length>2000||
+        typeof item.evidence!=='string'||item.evidence.trim().length<8)continue;
+    const evidence=item.evidence.trim().replace(/\s+/g,' ');
+    if(!normalized.includes(evidence))continue;
+    if(!Array.isArray(item.aliases)||item.aliases.some((a:unknown)=>typeof a!=='string'||a.length>100))continue;
+    const key=keywordKey(item.term);
+    if(seen.has(key))continue;
+    seen.add(key);
+    const aliases=item.aliases.map((a:string)=>a.trim()).filter((a:string)=>a&&keywordKey(a)!==key);
+    terms.push({term:item.term.trim(),meaning:item.meaning.trim(),aliases,evidence});
+ }
+ if(raw.length&&!terms.length)throw new Error('단어 정리의 근거 문장이 원문과 일치하지 않습니다.');
+ return terms;
 }
-export function termMap(papers:{id:string;terms?:PaperTerm[]}[]):{term:string;papers:string[]}[]{
- const keys=(t:PaperTerm)=>[t.term,...t.aliases].map(x=>x.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim()).filter(Boolean);
- const groups:{term:string;keys:Set<string>;papers:Set<string>}[]=[];
- for(const p of papers)for(const term of p.terms||[]){const words=keys(term),matches=groups.filter(g=>words.some(k=>g.keys.has(k)));if(!matches.length){groups.push({term:term.term,keys:new Set(words),papers:new Set([p.id])});continue;}const target=matches[0];target.papers.add(p.id);for(const k of words)target.keys.add(k);for(const other of matches.slice(1)){for(const k of other.keys)target.keys.add(k);for(const id of other.papers)target.papers.add(id);groups.splice(groups.indexOf(other),1);}}
- return groups.filter(x=>x.papers.size>1).map(x=>({term:x.term,papers:[...x.papers]})).sort((a,b)=>b.papers.length-a.papers.length||a.term.localeCompare(b.term));
+export function termMap(papers:{id:string;terms?:PaperTerm[]}[]){
+    const display=new Map<string,string>();
+    const keys=unambiguousGroups(papers.map(p=>(p.terms||[]).map(t=>
+        [t.term,...t.aliases].map(name=>{
+            const key=keywordKey(name);
+            if(!display.has(key))display.set(key,name);
+            return key;
+        }).filter(Boolean)
+    )));
+    const groups:{term:string;keys:Set<string>;papers:Set<string>}[]=[];
+    for(const [index,paper] of papers.entries()){
+        for(const words of keys[index]){
+            const matches=groups.filter(group=>words.some(key=>group.keys.has(key)));
+            const target=matches[0]??{term:display.get(words[0])!,keys:new Set<string>(),papers:new Set<string>()};
+            if(!matches.length)groups.push(target);
+            target.papers.add(paper.id);
+            for(const word of words)target.keys.add(word);
+            for(const other of matches.slice(1)){
+                for(const key of other.keys)target.keys.add(key);
+                for(const id of other.papers)target.papers.add(id);
+                groups.splice(groups.indexOf(other),1);
+            }
+        }
+    }
+    return groups.filter(group=>group.papers.size>1)
+        .map(group=>({term:group.term,papers:[...group.papers],keys:group.keys}))
+        .sort((a,b)=>b.papers.length-a.papers.length||a.term.localeCompare(b.term));
 }
 
 const LEGACY_DEFAULT_PROMPTS:QuickPrompt[]=[{"id": "detail", "title": "논문 자세히 설명", "text": "이 논문을 최대한 자세히 설명해주세요. 연구 배경과 질문, 가설, 실험 설계, 결과, 해석, 한계를 차례로 다루고 원문 페이지를 근거로 제시하세요. 확인하지 못한 내용은 추정하지 마세요."}, {"id": "figures", "title": "Figure별 설명", "text": "이 논문의 Figure를 순서대로 설명해주세요. 각 패널의 실험 조건, 축, 범례, 대조군, 결과와 저자의 해석을 구분하고 원문 근거를 제시하세요. 그림을 직접 확인하지 못한 경우 그 한계를 밝히세요."}, {"id": "methods", "title": "Method 자세히 설명", "text": "이 논문의 Method를 최대한 자세히 설명해주세요. 대상, 표본 수, 실험군과 대조군, 절차, 측정, 분석 방법, 통제 조건과 재현에 필요한 정보를 원문 근거와 함께 정리하세요."}, {"id": "limits", "title": "한계와 후속 질문", "text": "이 논문의 결론을 뒷받침하는 근거와 한계를 구분하고, 대안 설명과 후속 실험으로 확인할 질문을 정리해주세요."}];

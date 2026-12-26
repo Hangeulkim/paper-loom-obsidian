@@ -50,6 +50,7 @@ export interface ResearchPaper extends Paper {
     lastReadAt?: string;
     keywords?: string;
     researchKeywords?:string[];
+    analysisKeywords?:string[];
     topics?: string[];
     downloadError?: string;
     browserDownloadsPending?:{path:string;temporaryDir:string;error?:string}[];

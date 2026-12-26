@@ -241,7 +241,7 @@ it('keeps available academic and web links in a reply during an optional search 
     const web={title:'Web evidence',url:'https://example.com/article',snippet:'Related results'};
     const warnings=[questionSearchWarning('europepmc',new HttpError(503))];
     askMock.mockResolvedValue('Answer grounded in the available sources.');
-    const chat=await plugin.answer(p,'논문 질문','Compare published findings',signal,undefined,undefined,undefined,false,{
+    const chat=await plugin.answer(p,'논문 질문','Compare published findings and show sources',signal,undefined,undefined,undefined,false,{
         query:'spatial memory',papers:[crossref],web:[web],warnings
     });
     const transcript=await readFile(join(root,chat.path!),'utf8');
@@ -578,13 +578,18 @@ it('sends relevant indexed evidence and records the actually supplied paper whil
  const current=paper('current'),related=paper('related'),unrelated=paper('unrelated');current.abstract=null;current.pdfPath='current.pdf';current.pdfIndex={pages:[{page:1,text:'Current paper source text'}],totalPages:1,truncated:false} as any;await writeFile(join(root,current.pdfPath),'%PDF-1.7 current fixture');related.title='Circuit test';related.abstract=null;related.pdfIndex={pages:[{page:3,text:'vHPC inactivation impairs navigation.'}],totalPages:3,truncated:false} as any;unrelated.title='Visual test';unrelated.abstract='visual cortex';
  related.pdfPath='related.pdf';await writeFile(join(root,related.pdfPath),'%PDF-1.7 fixture');plugin.state.papers=[current,related,unrelated];askMock.mockResolvedValue('근거 기반 답변');
  const chat=await plugin.answer(current,'논문 질문','vHPC inactivation',new AbortController().signal);
- expect(askMock.mock.calls[0][1]).toContain('vHPC inactivation impairs navigation.');expect(askMock.mock.calls[0][1]).not.toContain('Visual test');expect(chat.turns[1].text).toContain('자동으로 함께 참고한 논문');expect(chat.turns[1].text).toContain('Circuit test');
+ expect(askMock.mock.calls[0][1]).toContain('vHPC inactivation impairs navigation.');expect(askMock.mock.calls[0][1]).not.toContain('Visual test');expect(chat.turns[1].text).toBe('근거 기반 답변');
+ expect(chat.turns[1].sourceReport).toContain('Circuit test');
+ const follow=await plugin.answer(current,'논문 질문','방금 참고한 논문 목록 보여줘',new AbortController().signal,chat.id);
+ expect(follow.turns.at(-1)?.text).toContain('Circuit test');
 });
 
 it('keeps a relevant paper lacking the original out of the AI input and recommends obtaining its PDF',async()=>{
  const current=paper('current'),missing=paper('missing');missing.title='Relevant unavailable vHPC study';missing.abstract='vHPC finding: should not be transmitted as full-text evidence';plugin.state.papers=[current,missing];askMock.mockResolvedValue('현재 자료에 한정한 답변');
  const chat=await plugin.answer(current,'논문 질문','vHPC',new AbortController().signal);
- expect(askMock.mock.calls[0][1]).not.toContain(missing.abstract);expect(chat.turns[1].text).toContain('추가 확보 추천');expect(chat.turns[1].text).toContain(missing.title);expect(chat.turns[1].text).toContain('답변 근거에 포함하지 않음');
+ expect(askMock.mock.calls[0][1]).not.toContain(missing.abstract);expect(chat.turns[1].text).not.toContain('추가 확보 추천');
+ expect(chat.turns[1].sourceReport).toContain(missing.title);
+ expect(chat.turns[1].sourceReport).toContain('답변 근거에 포함하지 않음');
 });
 
 it('fills a verified published abstract with provenance, retains edited notes, and skips repeat lookup',async()=>{
@@ -978,6 +983,23 @@ it('publishes the answer before panel lookup and preserves completed panels when
      expect(events).toContainEqual(expect.objectContaining({event:'finish',phase:'panel-model',figure:'Figure 2B',result:'cancelled'}));
  },{timeout:1000});
 });
+it('sends supplemental evidence to short summaries and updates standalone keyword mappings',async()=>{
+ const p=paper('short'),signal=new AbortController().signal;
+ p.pdfPath='original.pdf';
+ p.pdfIndex={hash:'main',pages:[{page:1,text:'Memory was tested.'}],totalPages:1,truncated:false};
+ p.supplementaryMaterials=[{url:'https://example.org/method.pdf',kind:'pdf',label:'Methods',path:'supplement.pdf'}];
+ plugin.state.papers=[p];plugin.state.config.provider='claude-code';
+ await writeFile(join(root,'original.pdf'),'%PDF-1.7 fixture');
+ await writeFile(join(root,'supplement.pdf'),'%PDF-1.7 fixture');
+ vi.mocked(indexPdf).mockResolvedValue({hash:'supp',pages:[{page:1,text:'Photodiode signal.'}],totalPages:1,truncated:false});
+ askMock.mockResolvedValueOnce('질문\n방법 [SUP1 p.1]\n결과');
+ await plugin.summarizeBriefly(p,signal);
+ expect(askMock.mock.calls[0][1]).toContain('Photodiode signal.');
+ expect(p.threeLineSummary).toContain('supplement.pdf#page=1');
+ askMock.mockResolvedValueOnce(JSON.stringify([{term:'Photodiode',meaning:'광 신호 센서',aliases:[],evidence:'Photodiode signal.'}]));
+ await plugin.organizeTerms(p,signal);
+ expect(p.researchKeywords).toContain('Photodiode');
+});
 it('keeps a supplemental Methods reference in the locally grounded detailed summary',async()=>{
  const p=paper('supplement-local'),signal=new AbortController().signal;
  p.pdfPath='original.pdf';
@@ -995,6 +1017,24 @@ it('keeps a supplemental Methods reference in the locally grounded detailed summ
  await plugin.analyzeUploadedPdf(p,signal);
  expect(await readFile(join(root,p.summaryPath!),'utf8')).toContain('[^loom-source-2]: [Supplementary Methods · PDF p.1](supplement.pdf#page=1)');
 });
+it('keeps distant Methods with a figure and uses web evidence without printing search logs',async()=>{
+ const current=paper('image-context');
+ current.pdfPath='image-context.pdf';
+ current.pdfIndex={hash:'main',pages:[{page:1,text:'Supplementary information is available.'},{page:2,text:'Methods: DISTANT_METHODS'}],totalPages:2,truncated:false};
+ await writeFile(join(root,current.pdfPath),'%PDF-1.7 fixture');
+ plugin.state.papers=[current];
+ plugin.state.config.provider='claude-code';
+ plugin.state.config.comparisonCharacters=10;
+ askMock.mockResolvedValue('조건과 결과를 비교했습니다.');
+ const online={query:'test-keywords',papers:[],web:[{title:'Research',url:'https://example.org',snippet:'WEB_EVIDENCE'}]};
+ const chat=await plugin.answer(current,'그림 설명','관련 논문도 참고해서 설명해줘',new AbortController().signal,undefined,Buffer.from('test'),{page:1,rects:[{x:0,y:0,width:1,height:1}]},false,online);
+ const prompt=askMock.mock.calls.at(-1)![1];
+ expect(prompt).toContain('DISTANT_METHODS');
+ expect(prompt).toContain('WEB_EVIDENCE');
+ expect(chat.turns[1].text).toContain('보충자료 다운로드');
+ expect(chat.turns[1].text).not.toContain('외부 자료 검색');
+ expect(chat.turns[1].sourceReport).toContain('test-keywords');
+});
 it('reports an unavailable supplemental figure without attaching or attributing an original-page image',async()=>{
  const p=paper('supplement-missing'),signal=new AbortController().signal;
  p.pdfPath='original.pdf';
@@ -1008,6 +1048,7 @@ it('reports an unavailable supplemental figure without attaching or attributing 
  expect(chat.turns[0].source).toBeUndefined();
  expect(chat.turns[1].text).toContain('Figure S1의 그림 위치를 확인하지 못했습니다');
  expect(chat.turns[1].text).not.toContain('not-here.pdf');
+ expect(chat.turns[1].text).toContain('보충자료 다운로드');
 });
 it('lets the model search saved PDFs for a natural follow-up without a supplement or figure keyword',async()=>{
  const p=paper('natural-supplement'),signal=new AbortController().signal;

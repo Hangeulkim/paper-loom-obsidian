@@ -1,10 +1,25 @@
 import {readUsage,type TokenUsage} from './ai-usage';
 import type {AnswerTiming} from './answer-timing';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { access, readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
+
+async function registeredWindowsCodex(): Promise<string[]> {
+    const windows=process.env.SystemRoot||process.env.SYSTEMROOT;
+    if(!windows||!isAbsolute(windows))return [];
+    const powershell=join(windows,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    const command="[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | ForEach-Object { $_.InstallLocation }";
+    return new Promise(resolve=>{
+        execFile(powershell,['-NoProfile','-NonInteractive','-Command',command],
+            {encoding:'utf8',windowsHide:true,timeout:8000,maxBuffer:64*1024},(error,stdout)=>{
+                if(error){resolve([]);return;}
+                resolve(stdout.split(/\r?\n/).map(line=>line.trim()).filter(isAbsolute)
+                    .map(location=>join(location,'app','resources','codex.exe')));
+            });
+    });
+}
 
 /** Use the CLI's normal login. Never read or copy its credentials. */
 export async function codexExecutable(configured = ''): Promise<string> {
@@ -18,7 +33,7 @@ export async function codexExecutable(configured = ''): Promise<string> {
         '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
         '/Applications/Codex.app/Contents/Resources/codex',
         '/opt/homebrew/bin/codex', '/usr/local/bin/codex',
-    ] : [];
+    ] : process.platform==='win32' ? await registeredWindowsCodex() : [];
     for (const dir of (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean))
         for (const name of names) candidates.push(join(dir, name));
     for (const path of candidates) {
